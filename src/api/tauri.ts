@@ -4,10 +4,15 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AppSettings,
+  BatchRenameResult,
+  DetailedMoveResult,
   FolderOption,
   MediaItem,
+  MoveEntry,
   MoveResult,
   OcrMatch,
+  QuickFolder,
+  RenameEntry,
   ScanResult,
   TrashResult,
   UpdateCheckResult,
@@ -17,7 +22,7 @@ export const REPO_URL = "https://github.com/pirotehnikng-cloud/ClutterCut";
 export const RELEASES_URL = `${REPO_URL}/releases`;
 const LATEST_RELEASE_API =
   "https://api.github.com/repos/pirotehnikng-cloud/ClutterCut/releases/latest";
-const SETTINGS_STORAGE_KEY = "cluttercut_demo_settings_v1";
+const SETTINGS_STORAGE_KEY = "cluttercut_demo_settings_v2";
 
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -33,6 +38,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   customFolders: [],
   excludedFolders: [],
   whitelistedPaths: [],
+  quickFolders: [],
   includeSubfolders: true,
   includePackages: true,
   enableOcr: true,
@@ -58,6 +64,13 @@ const DEMO_FOLDERS: FolderOption[] = [
     path: "C:\\Users\\Demo\\Pictures\\Screenshots",
     defaultSelected: true,
   },
+];
+
+const DEMO_SUGGESTED_QUICK: QuickFolder[] = [
+  { id: "preset-memes", label: "Мемы", path: "C:\\Users\\Demo\\Pictures\\ClutterCut\\Мемы", color: "amber" },
+  { id: "preset-docs", label: "Чеки и документы", path: "C:\\Users\\Demo\\Documents\\ClutterCut\\Чеки и документы", color: "teal" },
+  { id: "preset-work", label: "Работа", path: "C:\\Users\\Demo\\Documents\\ClutterCut\\Работа", color: "sky" },
+  { id: "preset-personal", label: "Личные фото", path: "C:\\Users\\Demo\\Pictures\\ClutterCut\\Личные фото", color: "rose" },
 ];
 
 function makeSvgDataUrl(title: string, bg1: string, bg2: string): string {
@@ -159,17 +172,33 @@ export async function getDefaultFolders(): Promise<FolderOption[]> {
   return invoke<FolderOption[]>("get_default_folders");
 }
 
+export async function getSuggestedQuickFolders(): Promise<QuickFolder[]> {
+  if (!isTauriEnv()) return DEMO_SUGGESTED_QUICK;
+  return invoke<QuickFolder[]>("get_suggested_quick_folders");
+}
+
+export async function createFolderAt(
+  parentDir: string,
+  folderName: string
+): Promise<string> {
+  if (!isTauriEnv()) {
+    return `${parentDir}\\${folderName}`;
+  }
+  return invoke<string>("create_folder_at", { parentDir, folderName });
+}
+
 export async function loadAppSettings(): Promise<AppSettings> {
   if (!isTauriEnv()) {
     try {
       const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
       if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
     } catch {
-      // ignore storage errors
+      // ignore
     }
     return DEFAULT_SETTINGS;
   }
-  return invoke<AppSettings>("load_app_settings");
+  const loaded = await invoke<AppSettings>("load_app_settings");
+  return { ...DEFAULT_SETTINGS, ...loaded };
 }
 
 export async function saveAppSettings(appSettings: AppSettings): Promise<void> {
@@ -177,7 +206,7 @@ export async function saveAppSettings(appSettings: AppSettings): Promise<void> {
     try {
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(appSettings));
     } catch {
-      // ignore storage errors
+      // ignore
     }
     return;
   }
@@ -258,6 +287,11 @@ export async function openInExplorer(path: string): Promise<void> {
   return invoke<void>("open_in_explorer", { path });
 }
 
+export async function openWithDefaultApp(path: string): Promise<void> {
+  if (!isTauriEnv()) return;
+  return invoke<void>("open_with_default_app", { path });
+}
+
 export async function organizeFiles(
   paths: string[],
   targetDir: string,
@@ -273,12 +307,93 @@ export async function organizeFiles(
   });
 }
 
+export async function moveFilesToTarget(
+  paths: string[],
+  targetDir: string
+): Promise<DetailedMoveResult> {
+  if (!isTauriEnv()) {
+    return {
+      moved: paths.map((p) => ({ from: p, to: `${targetDir}\\${p.split(/[\\/]/).pop()}` })),
+      failed: [],
+    };
+  }
+  return invoke<DetailedMoveResult>("move_files_to_target", { paths, targetDir });
+}
+
+export async function undoMovedFiles(
+  entries: MoveEntry[]
+): Promise<DetailedMoveResult> {
+  if (!isTauriEnv()) {
+    return {
+      moved: entries.map((e) => ({ from: e.to, to: e.from })),
+      failed: [],
+    };
+  }
+  return invoke<DetailedMoveResult>("undo_moved_files", { entries });
+}
+
+export async function renameFile(
+  oldPath: string,
+  newName: string
+): Promise<RenameEntry> {
+  if (!isTauriEnv()) {
+    return {
+      oldPath,
+      newPath: oldPath,
+      newName,
+      newFolderName: "Demo",
+    };
+  }
+  return invoke<RenameEntry>("rename_file", { oldPath, newName });
+}
+
+export async function batchRenameFiles(
+  entries: Array<{ oldPath: string; newName: string }>
+): Promise<BatchRenameResult> {
+  if (!isTauriEnv()) {
+    return {
+      renamed: entries.map((e) => ({
+        oldPath: e.oldPath,
+        newPath: e.oldPath,
+        newName: e.newName,
+        newFolderName: "Demo",
+      })),
+      failed: [],
+    };
+  }
+  return invoke<BatchRenameResult>("batch_rename", { entries });
+}
+
+export async function autoOrganize(
+  items: MediaItem[],
+  targetRoot: string,
+  mode: "by_month" | "by_category"
+): Promise<DetailedMoveResult> {
+  if (!isTauriEnv()) {
+    return {
+      moved: items.map((i) => ({ from: i.path, to: `${targetRoot}\\${i.name}` })),
+      failed: [],
+    };
+  }
+  const inputs = items.map((i) => ({
+    path: i.path,
+    category: i.category,
+    modifiedMs: i.modifiedMs,
+    isDocumentLikely: Boolean(i.isDocumentLikely),
+  }));
+  return invoke<DetailedMoveResult>("auto_organize", {
+    inputs,
+    targetRoot,
+    mode,
+  });
+}
+
 export async function getAppVersion(): Promise<string> {
-  if (!isTauriEnv()) return "0.2.0";
+  if (!isTauriEnv()) return "0.3.0";
   try {
     return await getVersion();
   } catch {
-    return "0.2.0";
+    return "0.3.0";
   }
 }
 

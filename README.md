@@ -1,28 +1,26 @@
 # ClutterCut
 
-A fast, visual dual-pane desktop utility for decluttering your PC's media & downloads folders (`Downloads`, `Desktop`, `Screenshots`, messenger caches, old installers, and custom directories). Built with **Tauri 2**, **Rust**, **React**, and **TypeScript**.
+A fast, visual dual-pane desktop utility for decluttering and organizing your PC's media & downloads folders (`Downloads`, `Desktop`, `Screenshots`, messenger caches, old installers, and custom directories). Built with **Tauri 2**, **Rust**, **React**, and **TypeScript**.
 
 ## Features
 
-- **Smart Folder Discovery & Persistence:** Automatically detects `Downloads`, `Desktop`, `Screenshots`, `Telegram Desktop`, `Pictures`, and `Videos`, plus custom folders, exclusions, and file whitelists saved across launches.
-- **Automatic Categorization:**
-  - **Screenshots** — detected by filename, folder, pasted PNG patterns, and common screen/mobile resolutions.
-  - **Short Videos (with Live Grid Thumbnails)** — lightweight Rust MP4/MOV/M4V `mvhd` parser flags clips up to 65 seconds, with live frame thumbnails extracted lazily in the grid.
-  - **Memes & Web Clutter** — `.webp`, `.avif`, messenger downloads, hash-named images, and small compressed graphics.
-  - **Installers & Archives** — old `.exe`, `.msi`, `.msix`, `.zip`, `.rar`, `.7z`, `.iso` packages left in Downloads.
-  - **Exact & Visual Duplicates** — fast SHA-256 exact copies + perceptual **dHash** visual similarity clustering, with a one-click **"Keep 1, select copies"** helper.
-  - **Document Protection (Windows OCR)** — locally scans image candidates using `Windows.Media.Ocr` to flag receipts, contracts, or scans so you don't delete them by mistake.
-  - **Old (`> 90 days`) & Large (`>= 25 MB`)** — quick filters to reclaim the most disk space fast.
-- **Dual-Pane Preview, Focus Mode & Update Check:**
-  - Browse thumbnails or list rows while viewing full-resolution images (with optional transparency checkerboard) or auto-playing videos in the right pane.
-  - Includes an **About** modal with automatic GitHub Release update checking.
-- **Safe Cleanup:** Deleted files are always sent to the system **Recycle Bin / Trash**, kept files can be whitelisted or moved to an archive folder, or revealed in File Explorer.
+- **Quick Target Buckets (`1`–`6` & Drag-and-Drop):** Pin up to 6 custom folders (pick existing folders or create new ones right inside the app, including a 1-click starter pack for *Memes, Receipts & Docs, Work, Personal Photos*) and sort files with a single keystroke or drag-and-drop.
+- **Inline & Batch Rename (`F2`):** Click any filename or press `F2` to rename it in place (selecting only the stem), or batch-rename multiple files with `{orig}`, `{date}`, `{n}` templates and live *Before → After* preview.
+- **Session Undo (`Ctrl+Z`):** Instantly revert accidental moves, auto-organization, or renames.
+- **Auto-Organize by Date or Category:** Sort selected or filtered files into `YYYY-MM` folders or category subfolders in one click.
+- **Side-by-Side Duplicate Comparison:** Compare exact (`SHA-256`) or visually similar (`dHash`) copies side by side with resolution and file size, or use **"Keep 1, select copies"**.
+- **Smart Scanning & Document Protection:** Automatically detects `Screenshots`, `Short Videos` (with live grid thumbnails), `Memes & Web Clutter`, `Installers & Archives`, and protects receipts/contracts using local `Windows.Media.Ocr`.
+- **Persistent Settings, Exclusions & Whitelist:** Remembers your folders, sort order, excluded directories, and whitelisted files (`W`).
+- **About & Update Check:** Built-in GitHub Releases version check.
 
 ## Keyboard Shortcuts
 
 | Key | Action |
 | :--- | :--- |
 | `↑` / `↓` / `←` / `→` | Navigate items |
+| `1` – `6` | Move selected (or current) file to Quick Folder 1–6 |
+| `F2` | Rename current file inline |
+| `Ctrl+Z` | Undo last move / auto-organize / rename |
 | `X` | Toggle selection checkbox |
 | `Space` | Keep and jump to next item |
 | `Del` | Move selected (or current) item to Recycle Bin |

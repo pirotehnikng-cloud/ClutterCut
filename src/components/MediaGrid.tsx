@@ -1,7 +1,9 @@
+import type { DragEvent } from "react";
 import {
   Check,
   CheckSquare,
   CopyCheck,
+  FolderTree,
   LayoutGrid,
   List,
   Package,
@@ -10,6 +12,8 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Type,
+  Undo2,
 } from "lucide-react";
 import { toMediaUrl } from "../api/tauri";
 import type { CategoryKey, MediaItem, SortKey, ViewMode } from "../types";
@@ -32,6 +36,10 @@ interface MediaGridProps {
   onSelectAllVisible: () => void;
   onClearChecks: () => void;
   onSelectRedundantDuplicates: () => void;
+  onOpenBatchRename: () => void;
+  onOpenAutoOrganize: () => void;
+  onUndo: () => void;
+  undoCount: number;
   onTrashChecked: () => void;
   onOpenFocusMode: () => void;
 }
@@ -52,6 +60,10 @@ export function MediaGrid({
   onSelectAllVisible,
   onClearChecks,
   onSelectRedundantDuplicates,
+  onOpenBatchRename,
+  onOpenAutoOrganize,
+  onUndo,
+  undoCount,
   onTrashChecked,
   onOpenFocusMode,
 }: MediaGridProps) {
@@ -59,6 +71,18 @@ export function MediaGrid({
   const visibleBytes = items.reduce((acc, i) => acc + i.sizeBytes, 0);
   const checkedVisibleCount = items.filter((i) => checkedIds.has(i.id)).length;
   const hasDuplicatesInView = items.some((i) => i.isDuplicate || i.isSimilar);
+
+  const handleDragStart = (e: DragEvent, item: MediaItem) => {
+    const draggedPaths =
+      checkedIds.has(item.id) && checkedIds.size > 0
+        ? Array.from(checkedIds)
+        : [item.id];
+    e.dataTransfer.setData(
+      "application/x-cluttercut-paths",
+      JSON.stringify(draggedPaths)
+    );
+    e.dataTransfer.effectAllowed = "move";
+  };
 
   return (
     <section className="panel center-pane">
@@ -87,6 +111,17 @@ export function MediaGrid({
         </div>
 
         <div className="toolbar-actions">
+          {undoCount > 0 && (
+            <button
+              className="btn"
+              onClick={onUndo}
+              title="Отменить последнее перемещение или переименование (Ctrl+Z)"
+            >
+              <Undo2 size={14} />
+              Отменить
+            </button>
+          )}
+
           <button
             className="btn btn-cyan"
             onClick={onOpenFocusMode}
@@ -131,6 +166,29 @@ export function MediaGrid({
               Оставить 1, выбрать копии
             </button>
           )}
+
+          {checkedIds.size > 0 && (
+            <button
+              className="btn"
+              style={{ padding: "4px 9px", fontSize: 11.5 }}
+              onClick={onOpenBatchRename}
+              title="Пакетное переименование выбранных файлов"
+            >
+              <Type size={13} />
+              Переименовать ({checkedIds.size})
+            </button>
+          )}
+
+          <button
+            className="btn"
+            style={{ padding: "4px 9px", fontSize: 11.5 }}
+            onClick={onOpenAutoOrganize}
+            disabled={items.length === 0}
+            title="Разложить выбранные (или все в списке) по папкам по месяцам или категориям"
+          >
+            <FolderTree size={13} />
+            Рассортировать...
+          </button>
 
           <button
             className="btn"
@@ -185,6 +243,8 @@ export function MediaGrid({
               return (
                 <div
                   key={item.id}
+                  draggable
+                  onDragStart={(e) => handleDragStart(e, item)}
                   className={`media-card ${isActive ? "active" : ""} ${
                     isChecked ? "checked" : ""
                   }`}
@@ -224,6 +284,7 @@ export function MediaGrid({
                         src={toMediaUrl(item.path)}
                         alt={item.name}
                         loading="lazy"
+                        draggable={false}
                         className="thumb-img"
                       />
                     ) : item.mediaKind === "video" ? (
@@ -267,6 +328,8 @@ export function MediaGrid({
               return (
                 <div
                   key={item.id}
+                  draggable
+                  onDragStart={(e) => handleDragStart(e, item)}
                   className={`list-row ${isActive ? "active" : ""} ${
                     isChecked ? "checked" : ""
                   }`}
@@ -290,6 +353,7 @@ export function MediaGrid({
                         src={toMediaUrl(item.path)}
                         alt={item.name}
                         loading="lazy"
+                        draggable={false}
                       />
                     ) : item.mediaKind === "video" ? (
                       <VideoThumbnail path={item.path} ext={item.ext} compact />

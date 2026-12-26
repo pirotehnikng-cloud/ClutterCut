@@ -1,22 +1,30 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  autoOrganize,
+  batchRenameFiles,
   checkForUpdates,
   detectDocumentsOcr,
   getAppVersion,
   getDefaultFolders,
   loadAppSettings,
+  moveFilesToTarget,
   openInExplorer,
-  organizeFiles,
+  openWithDefaultApp,
   pickFolder,
   pickTargetFolder,
+  renameFile,
   saveAppSettings,
   scanMediaFolders,
   sendToTrash,
+  undoMovedFiles,
 } from "./api/tauri";
 import { AboutModal, type UpdateStatus } from "./components/AboutModal";
+import { AutoOrganizeModal } from "./components/AutoOrganizeModal";
+import { BatchRenameModal } from "./components/BatchRenameModal";
 import { FocusTriageModal } from "./components/FocusTriageModal";
 import { MediaGrid } from "./components/MediaGrid";
 import { PreviewPane } from "./components/PreviewPane";
+import { QuickFoldersModal } from "./components/QuickFoldersModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import type {
@@ -24,8 +32,11 @@ import type {
   CategoryKey,
   FolderOption,
   MediaItem,
+  QuickFolder,
+  RenameEntry,
   ScanStats,
   SortKey,
+  UndoAction,
   UpdateCheckResult,
   ViewMode,
 } from "./types";
@@ -81,6 +92,7 @@ const INITIAL_SETTINGS: AppSettings = {
   customFolders: [],
   excludedFolders: [],
   whitelistedPaths: [],
+  quickFolders: [],
   includeSubfolders: true,
   includePackages: true,
   enableOcr: true,
@@ -105,12 +117,17 @@ export function App() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [freedSessionBytes, setFreedSessionBytes] = useState(0);
+  const [undoStack, setUndoStack] = useState<UndoAction[]>([]);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
 
   const [focusOpen, setFocusOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [quickFoldersOpen, setQuickFoldersOpen] = useState(false);
+  const [batchRenameOpen, setBatchRenameOpen] = useState(false);
+  const [autoOrganizeOpen, setAutoOrganizeOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
 
-  const [appVersion, setAppVersion] = useState("0.2.0");
+  const [appVersion, setAppVersion] = useState("0.3.0");
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -122,7 +139,7 @@ export function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3400);
+    const t = setTimeout(() => setToast(null), 3500);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -131,7 +148,6 @@ export function App() {
     [settings.selectedFolders]
   );
 
-  // Persist settings whenever updated after initial load
   useEffect(() => {
     if (!settingsLoaded) return;
     void saveAppSettings(settings);
@@ -161,7 +177,6 @@ export function App() {
           `Найдено ${res.items.length} файл. (${formatBytes(res.stats.totalBytes)})`
         );
 
-        // Background OCR scan for potential documents/receipts
         if (cfg.enableOcr) {
           const ocrCandidates = res.items
             .filter(
@@ -179,8 +194,7 @@ export function App() {
             setIsOcrRunning(true);
             detectDocumentsOcr(ocrCandidates)
               .then((matches) => {
-                if (scanGenRef.current !== myGen) return;
-                if (matches.length === 0) return;
+                if (scanGenRef.current !== myGen || matches.length === 0) return;
                 const byPath = new Map(matches.map((m) => [m.path, m]));
                 setAllItems((prev) =>
                   prev.map((item) => {
@@ -398,6 +412,15 @@ export function App() {
     [filteredItems, activeId]
   );
 
+  const duplicatePartners = useMemo(() => {
+    if (!activeItem?.duplicateGroup) return [];
+    return allItems.filter(
+      (i) =>
+        i.id !== activeItem.id &&
+        i.duplicateGroup === activeItem.duplicateGroup
+    );
+  }, [allItems, activeItem]);
+
   const activeIndex = useMemo(
     () =>
       activeItem ? filteredItems.findIndex((i) => i.id === activeItem.id) : -1,
@@ -520,16 +543,27 @@ export function App() {
     [removeProcessedItems, showToast]
   );
 
-  const movePaths = useCallback(
-    async (paths: string[]) => {
+  const performMoveToDir = useCallback(
+    async (paths: string[], targetDir: string, labelForToast: string) => {
       if (paths.length === 0) return;
-      const target = await pickTargetFolder();
-      if (!target) return;
+      const snapshot = allItems.filter((i) => paths.includes(i.id));
       try {
-        const res = await organizeFiles(paths, target, true);
-        if (res.processedPaths.length > 0) {
-          removeProcessedItems(res.processedPaths);
-          showToast(`Перенесено файлов: ${res.processedPaths.length}`);
+        const res = await moveFilesToTarget(paths, targetDir);
+        if (res.moved.length > 0) {
+          const movedFrom = res.moved.map((m) => m.from);
+          removeProcessedItems(movedFrom);
+          setUndoStack((prev) => [
+            ...prev.slice(-19),
+            {
+              kind: "move",
+              label: labelForToast,
+              entries: res.moved,
+              snapshotItems: snapshot.filter((s) => movedFrom.includes(s.id)),
+            },
+          ]);
+          showToast(
+            `Перенесено в «${labelForToast}»: ${res.moved.length} файл. (Ctrl+Z — отменить)`
+          );
         }
         if (res.failed.length > 0) {
           showToast(`Ошибок переноса: ${res.failed.length}`);
@@ -538,8 +572,196 @@ export function App() {
         showToast(`Ошибка переноса: ${String(err)}`);
       }
     },
-    [removeProcessedItems, showToast]
+    [allItems, removeProcessedItems, showToast]
   );
+
+  const movePathsWithPicker = useCallback(
+    async (paths: string[]) => {
+      if (paths.length === 0) return;
+      const target = await pickTargetFolder();
+      if (!target) return;
+      const label = target.split(/[\\/]/).filter(Boolean).pop() || target;
+      await performMoveToDir(paths, target, label);
+    },
+    [performMoveToDir]
+  );
+
+  const handleMoveToQuickFolder = useCallback(
+    (explicitPaths: string[], folder: QuickFolder) => {
+      const targets =
+        explicitPaths.length > 0
+          ? explicitPaths
+          : checkedIds.size > 0
+          ? Array.from(checkedIds)
+          : activeItem
+          ? [activeItem.id]
+          : [];
+      if (targets.length === 0) return;
+      void performMoveToDir(targets, folder.path, folder.label);
+    },
+    [checkedIds, activeItem, performMoveToDir]
+  );
+
+  const applyRenamedEntries = useCallback(
+    (renamed: RenameEntry[], recordUndo: boolean) => {
+      if (renamed.length === 0) return;
+      const byOld = new Map(renamed.map((r) => [r.oldPath, r]));
+      setAllItems((prev) =>
+        prev.map((item) => {
+          const hit = byOld.get(item.id);
+          if (!hit) return item;
+          return {
+            ...item,
+            id: hit.newPath,
+            path: hit.newPath,
+            name: hit.newName,
+            folderName: hit.newFolderName,
+          };
+        })
+      );
+      setCheckedIds((prev) => {
+        const next = new Set<string>();
+        for (const id of prev) {
+          const hit = byOld.get(id);
+          next.add(hit ? hit.newPath : id);
+        }
+        return next;
+      });
+      if (activeId && byOld.has(activeId)) {
+        setActiveId(byOld.get(activeId)!.newPath);
+      }
+      if (recordUndo) {
+        setUndoStack((prev) => [
+          ...prev.slice(-19),
+          {
+            kind: "rename",
+            label: "Переименование",
+            entries: renamed,
+          },
+        ]);
+      }
+    },
+    [activeId]
+  );
+
+  const handleRenameSingle = useCallback(
+    async (item: MediaItem, newName: string) => {
+      try {
+        const entry = await renameFile(item.path, newName);
+        applyRenamedEntries([entry], true);
+        showToast(`Переименовано в «${entry.newName}» (Ctrl+Z — отменить)`);
+      } catch (err) {
+        showToast(String(err));
+      }
+    },
+    [applyRenamedEntries, showToast]
+  );
+
+  const handleBatchRename = useCallback(
+    async (entries: Array<{ oldPath: string; newName: string }>) => {
+      setBatchRenameOpen(false);
+      try {
+        const res = await batchRenameFiles(entries);
+        if (res.renamed.length > 0) {
+          applyRenamedEntries(res.renamed, true);
+          showToast(
+            `Переименовано файлов: ${res.renamed.length} (Ctrl+Z — отменить)`
+          );
+        }
+        if (res.failed.length > 0) {
+          showToast(`Не удалось переименовать: ${res.failed.length}`);
+        }
+      } catch (err) {
+        showToast(`Ошибка переименования: ${String(err)}`);
+      }
+    },
+    [applyRenamedEntries, showToast]
+  );
+
+  const handleAutoOrganize = useCallback(
+    async (mode: "by_month" | "by_category") => {
+      setAutoOrganizeOpen(false);
+      const targets =
+        checkedIds.size > 0
+          ? allItems.filter((i) => checkedIds.has(i.id))
+          : filteredItems;
+      if (targets.length === 0) return;
+
+      const root = await pickFolder("Выберите корневую папку для раскладки");
+      if (!root) return;
+
+      try {
+        const res = await autoOrganize(targets, root, mode);
+        if (res.moved.length > 0) {
+          const movedFrom = res.moved.map((m) => m.from);
+          removeProcessedItems(movedFrom);
+          setUndoStack((prev) => [
+            ...prev.slice(-19),
+            {
+              kind: "move",
+              label: "Авто-раскладка",
+              entries: res.moved,
+              snapshotItems: targets.filter((s) => movedFrom.includes(s.id)),
+            },
+          ]);
+          showToast(
+            `Разложено по папкам: ${res.moved.length} файл. (Ctrl+Z — отменить)`
+          );
+        }
+        if (res.failed.length > 0) {
+          showToast(`Ошибок раскладки: ${res.failed.length}`);
+        }
+      } catch (err) {
+        showToast(`Ошибка авто-раскладки: ${String(err)}`);
+      }
+    },
+    [checkedIds, allItems, filteredItems, removeProcessedItems, showToast]
+  );
+
+  const handleUndo = useCallback(async () => {
+    const last = undoStack[undoStack.length - 1];
+    if (!last) return;
+    setUndoStack((prev) => prev.slice(0, -1));
+
+    if (last.kind === "move") {
+      try {
+        const res = await undoMovedFiles(last.entries);
+        if (res.moved.length > 0) {
+          const restoredTo = new Set(res.moved.map((m) => m.to));
+          const toRestore = last.snapshotItems.filter((item) =>
+            restoredTo.has(item.path)
+          );
+          if (toRestore.length > 0) {
+            setAllItems((prev) => {
+              const existing = new Set(prev.map((p) => p.id));
+              return [
+                ...toRestore.filter((item) => !existing.has(item.id)),
+                ...prev,
+              ];
+            });
+            setActiveId(toRestore[0].id);
+          }
+          showToast(`Отменено (${last.label}): возвращено ${res.moved.length} файл.`);
+        }
+      } catch (err) {
+        showToast(`Не удалось отменить: ${String(err)}`);
+      }
+    } else if (last.kind === "rename") {
+      const revertPairs = last.entries.map((e) => {
+        const oldName = e.oldPath.split(/[\\/]/).pop() || e.newName;
+        return { oldPath: e.newPath, newName: oldName };
+      });
+      try {
+        const res = await batchRenameFiles(revertPairs);
+        if (res.renamed.length > 0) {
+          applyRenamedEntries(res.renamed, false);
+          showToast(`Отменено переименование: ${res.renamed.length} файл.`);
+        }
+      } catch (err) {
+        showToast(`Не удалось отменить переименование: ${String(err)}`);
+      }
+    }
+  }, [undoStack, applyRenamedEntries, showToast]);
 
   const handleWhitelistItem = useCallback(
     (item: MediaItem) => {
@@ -576,7 +798,6 @@ export function App() {
 
     for (const group of groups.values()) {
       if (group.length < 2) continue;
-      // Keep the highest quality / largest / oldest original
       const sorted = [...group].sort((a, b) => {
         const areaA = (a.width ?? 0) * (a.height ?? 0);
         const areaB = (b.width ?? 0) * (b.height ?? 0);
@@ -608,12 +829,35 @@ export function App() {
   }, [filteredItems, activeIndex]);
 
   useEffect(() => {
-    if (focusOpen || aboutOpen || settingsOpen) return;
+    if (
+      focusOpen ||
+      aboutOpen ||
+      settingsOpen ||
+      quickFoldersOpen ||
+      batchRenameOpen ||
+      autoOrganizeOpen
+    ) {
+      return;
+    }
+
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
 
-      if (e.key === "ArrowDown" || e.key === "ArrowRight") {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        void handleUndo();
+      } else if (e.key === "F2" && activeItem) {
+        e.preventDefault();
+        setRenamingId(activeItem.id);
+      } else if (e.key >= "1" && e.key <= "6") {
+        const idx = Number(e.key) - 1;
+        const qf = settings.quickFolders[idx];
+        if (qf) {
+          e.preventDefault();
+          handleMoveToQuickFolder([], qf);
+        }
+      } else if (e.key === "ArrowDown" || e.key === "ArrowRight") {
         if (filteredItems.length === 0) return;
         e.preventDefault();
         const nextIdx = Math.min(
@@ -648,13 +892,24 @@ export function App() {
     focusOpen,
     aboutOpen,
     settingsOpen,
+    quickFoldersOpen,
+    batchRenameOpen,
+    autoOrganizeOpen,
     filteredItems,
     activeIndex,
     activeItem,
     checkedIds,
+    settings.quickFolders,
     handleKeepAndNext,
+    handleMoveToQuickFolder,
+    handleUndo,
     trashPaths,
   ]);
+
+  const checkedItemsList = useMemo(
+    () => allItems.filter((i) => checkedIds.has(i.id)),
+    [allItems, checkedIds]
+  );
 
   return (
     <div className="app-shell">
@@ -726,6 +981,14 @@ export function App() {
         }
         onClearChecks={() => setCheckedIds(new Set())}
         onSelectRedundantDuplicates={handleSelectRedundantDuplicates}
+        onOpenBatchRename={() => {
+          if (checkedItemsList.length > 0) setBatchRenameOpen(true);
+        }}
+        onOpenAutoOrganize={() => {
+          if (filteredItems.length > 0) setAutoOrganizeOpen(true);
+        }}
+        onUndo={() => void handleUndo()}
+        undoCount={undoStack.length}
         onTrashChecked={() => void trashPaths(Array.from(checkedIds))}
         onOpenFocusMode={() => {
           if (filteredItems.length > 0) setFocusOpen(true);
@@ -734,7 +997,17 @@ export function App() {
 
       <PreviewPane
         item={activeItem}
+        duplicatePartners={duplicatePartners}
         checkedCount={checkedIds.size}
+        quickFolders={settings.quickFolders}
+        isRenaming={Boolean(activeItem && renamingId === activeItem.id)}
+        onStartRename={() => {
+          if (activeItem) setRenamingId(activeItem.id);
+        }}
+        onCancelRename={() => setRenamingId(null)}
+        onRenameItem={(it, newName) => void handleRenameSingle(it, newName)}
+        onMoveToQuickFolder={handleMoveToQuickFolder}
+        onOpenQuickFoldersConfig={() => setQuickFoldersOpen(true)}
         onTrashSingleOrChecked={() => {
           if (checkedIds.size > 0) {
             void trashPaths(Array.from(checkedIds));
@@ -742,6 +1015,7 @@ export function App() {
             void trashPaths([activeItem.id]);
           }
         }}
+        onTrashSpecific={(p) => void trashPaths([p])}
         onKeepAndNext={handleKeepAndNext}
         onMoveToFolder={() => {
           const targets =
@@ -750,21 +1024,59 @@ export function App() {
               : activeItem
               ? [activeItem.id]
               : [];
-          void movePaths(targets);
+          void movePathsWithPicker(targets);
         }}
         onWhitelist={handleWhitelistItem}
         onReveal={(p) => void openInExplorer(p)}
+        onOpenDefault={(p) => void openWithDefaultApp(p)}
       />
 
       {focusOpen && filteredItems.length > 0 && (
         <FocusTriageModal
           items={filteredItems}
           currentIndex={Math.max(0, activeIndex)}
+          quickFolders={settings.quickFolders}
+          undoCount={undoStack.length}
           onClose={() => setFocusOpen(false)}
           onTrashCurrent={(item) => void trashPaths([item.id])}
           onKeepCurrent={handleKeepAndNext}
-          onMoveCurrent={(item) => void movePaths([item.id])}
+          onMoveCurrent={(item) => void movePathsWithPicker([item.id])}
+          onMoveToQuickFolder={(item, qf) =>
+            handleMoveToQuickFolder([item.id], qf)
+          }
           onWhitelistCurrent={handleWhitelistItem}
+          onRenameCurrent={(item, newName) =>
+            void handleRenameSingle(item, newName)
+          }
+          onUndo={() => void handleUndo()}
+        />
+      )}
+
+      {quickFoldersOpen && (
+        <QuickFoldersModal
+          quickFolders={settings.quickFolders}
+          onSave={(quickFolders) =>
+            setSettings((prev) => ({ ...prev, quickFolders }))
+          }
+          onClose={() => setQuickFoldersOpen(false)}
+        />
+      )}
+
+      {batchRenameOpen && checkedItemsList.length > 0 && (
+        <BatchRenameModal
+          items={checkedItemsList}
+          onApply={(entries) => void handleBatchRename(entries)}
+          onClose={() => setBatchRenameOpen(false)}
+        />
+      )}
+
+      {autoOrganizeOpen && (
+        <AutoOrganizeModal
+          count={
+            checkedIds.size > 0 ? checkedIds.size : filteredItems.length
+          }
+          onConfirm={(mode) => void handleAutoOrganize(mode)}
+          onClose={() => setAutoOrganizeOpen(false)}
         />
       )}
 

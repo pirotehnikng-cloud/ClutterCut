@@ -1,43 +1,90 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   FolderInput,
   Package,
+  Pencil,
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  Undo2,
   X,
 } from "lucide-react";
 import { toMediaUrl } from "../api/tauri";
-import type { MediaItem } from "../types";
+import type { MediaItem, QuickFolder } from "../types";
 import { formatBytes, formatDuration } from "../utils/format";
 
 interface FocusTriageModalProps {
   items: MediaItem[];
   currentIndex: number;
+  quickFolders: QuickFolder[];
+  undoCount: number;
   onClose: () => void;
   onTrashCurrent: (item: MediaItem) => void;
   onKeepCurrent: () => void;
   onMoveCurrent: (item: MediaItem) => void;
+  onMoveToQuickFolder: (item: MediaItem, folder: QuickFolder) => void;
   onWhitelistCurrent: (item: MediaItem) => void;
+  onRenameCurrent: (item: MediaItem, newName: string) => void;
+  onUndo: () => void;
 }
 
 export function FocusTriageModal({
   items,
   currentIndex,
+  quickFolders,
+  undoCount,
   onClose,
   onTrashCurrent,
   onKeepCurrent,
   onMoveCurrent,
+  onMoveToQuickFolder,
   onWhitelistCurrent,
+  onRenameCurrent,
+  onUndo,
 }: FocusTriageModalProps) {
   const item = items[currentIndex] ?? null;
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftName, setDraftName] = useState("");
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const editing = Boolean(item && editingId === item.id);
+
+  useEffect(() => {
+    if (!editing || !inputRef.current) return;
+    const el = inputRef.current;
+    el.focus();
+    const dot = el.value.lastIndexOf(".");
+    el.setSelectionRange(0, dot > 0 ? dot : el.value.length);
+  }, [editing]);
+
+  const commitRename = () => {
+    if (!item) return;
+    const trimmed = draftName.trim();
+    setEditingId(null);
+    if (trimmed && trimmed !== item.name) {
+      onRenameCurrent(item, trimmed);
+    }
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!item) return;
+      if (!item || editing) return;
       if (e.key === "Escape") {
         onClose();
+      } else if (e.key === "F2") {
+        e.preventDefault();
+        setDraftName(item.name);
+        setEditingId(item.id);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        onUndo();
+      } else if (e.key >= "1" && e.key <= "6") {
+        const idx = Number(e.key) - 1;
+        const qf = quickFolders[idx];
+        if (qf) {
+          e.preventDefault();
+          onMoveToQuickFolder(item, qf);
+        }
       } else if (e.key === "ArrowLeft" || e.key === "Delete") {
         e.preventDefault();
         onTrashCurrent(item);
@@ -56,11 +103,15 @@ export function FocusTriageModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     item,
+    editing,
+    quickFolders,
     onClose,
     onTrashCurrent,
     onKeepCurrent,
     onMoveCurrent,
+    onMoveToQuickFolder,
     onWhitelistCurrent,
+    onUndo,
   ]);
 
   if (!item) return null;
@@ -84,7 +135,37 @@ export function FocusTriageModal({
             {currentIndex + 1} / {items.length}
           </span>
           <div>
-            <div style={{ fontWeight: 600, fontSize: 14 }}>{item.name}</div>
+            {editing ? (
+              <input
+                ref={inputRef}
+                className="rename-inline-input"
+                style={{ width: 320 }}
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                onBlur={commitRename}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    commitRename();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    setEditingId(null);
+                  }
+                }}
+              />
+            ) : (
+              <div
+                className="preview-name-row"
+                onClick={() => {
+                  setDraftName(item.name);
+                  setEditingId(item.id);
+                }}
+                title="Переименовать (F2)"
+              >
+                <span style={{ fontWeight: 600, fontSize: 14 }}>{item.name}</span>
+                <Pencil size={12} className="preview-edit-icon" />
+              </div>
+            )}
             <div style={{ fontSize: 11.5, color: "#94a3b8" }}>
               {item.reason} · {formatBytes(item.sizeBytes)}
               {item.durationSecs !== null
@@ -100,10 +181,18 @@ export function FocusTriageModal({
           )}
         </div>
 
-        <button className="btn" onClick={onClose}>
-          <X size={15} />
-          Выйти (Esc)
-        </button>
+        <div style={{ display: "flex", gap: 8 }}>
+          {undoCount > 0 && (
+            <button className="btn" onClick={onUndo}>
+              <Undo2 size={14} />
+              Отменить (Ctrl+Z)
+            </button>
+          )}
+          <button className="btn" onClick={onClose}>
+            <X size={15} />
+            Выйти (Esc)
+          </button>
+        </div>
       </div>
 
       <div className="focus-stage">
@@ -122,42 +211,61 @@ export function FocusTriageModal({
         )}
       </div>
 
-      <div className="focus-bottom">
-        <button
-          className="btn btn-danger"
-          style={{ padding: "11px 22px", fontSize: 13.5 }}
-          onClick={() => onTrashCurrent(item)}
-        >
-          <Trash2 size={16} />
-          В корзину (← / Del)
-        </button>
+      <div className="focus-bottom-wrap">
+        {quickFolders.length > 0 && (
+          <div className="focus-qf-row">
+            {quickFolders.map((qf, idx) => (
+              <button
+                key={qf.id}
+                type="button"
+                className="qf-btn"
+                onClick={() => onMoveToQuickFolder(item, qf)}
+                title={qf.path}
+              >
+                <span className={`qf-num qf-c-${qf.color}`}>{idx + 1}</span>
+                <span className="qf-label">{qf.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
 
-        <button
-          className="btn"
-          style={{ padding: "11px 18px", fontSize: 13.5 }}
-          onClick={() => onMoveCurrent(item)}
-        >
-          <FolderInput size={16} />
-          Перенести (M)
-        </button>
+        <div className="focus-bottom">
+          <button
+            className="btn btn-danger"
+            style={{ padding: "11px 22px", fontSize: 13.5 }}
+            onClick={() => onTrashCurrent(item)}
+          >
+            <Trash2 size={16} />
+            В корзину (← / Del)
+          </button>
 
-        <button
-          className="btn"
-          style={{ padding: "11px 18px", fontSize: 13.5 }}
-          onClick={() => onWhitelistCurrent(item)}
-        >
-          <ShieldCheck size={16} color="#34d399" />
-          В белый список (W)
-        </button>
+          <button
+            className="btn"
+            style={{ padding: "11px 18px", fontSize: 13.5 }}
+            onClick={() => onMoveCurrent(item)}
+          >
+            <FolderInput size={16} />
+            Перенести (M)
+          </button>
 
-        <button
-          className="btn btn-cyan"
-          style={{ padding: "11px 22px", fontSize: 13.5 }}
-          onClick={onKeepCurrent}
-        >
-          <CheckCircle2 size={16} />
-          Оставить (→ / Space)
-        </button>
+          <button
+            className="btn"
+            style={{ padding: "11px 18px", fontSize: 13.5 }}
+            onClick={() => onWhitelistCurrent(item)}
+          >
+            <ShieldCheck size={16} color="#34d399" />
+            В белый список (W)
+          </button>
+
+          <button
+            className="btn btn-cyan"
+            style={{ padding: "11px 22px", fontSize: 13.5 }}
+            onClick={onKeepCurrent}
+          >
+            <CheckCircle2 size={16} />
+            Оставить (→ / Space)
+          </button>
+        </div>
       </div>
     </div>
   );

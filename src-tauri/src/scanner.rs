@@ -933,3 +933,307 @@ pub fn move_files_to_folder(
         failed,
     }
 }
+
+#[derive(Debug, Clone, serde::Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveEntry {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailedMoveResult {
+    pub moved: Vec<MoveEntry>,
+    pub failed: Vec<FailedAction>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchRenameInput {
+    pub old_path: String,
+    pub new_name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameEntry {
+    pub old_path: String,
+    pub new_path: String,
+    pub new_name: String,
+    pub new_folder_name: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchRenameResult {
+    pub renamed: Vec<RenameEntry>,
+    pub failed: Vec<FailedAction>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoOrganizeInput {
+    pub path: String,
+    pub category: String,
+    pub modified_ms: u64,
+    pub is_document_likely: bool,
+}
+
+fn move_file_with_collision(src: &Path, target_dir: &Path) -> Result<PathBuf, String> {
+    if !target_dir.exists() {
+        fs::create_dir_all(target_dir)
+            .map_err(|e| format!("Не удалось создать папку {}: {e}", target_dir.display()))?;
+    }
+    let file_name = src
+        .file_name()
+        .ok_or_else(|| "Некорректное имя файла".to_string())?;
+    let mut dest = target_dir.join(file_name);
+    if dest.exists() {
+        let stem = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file");
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| format!(".{e}"))
+            .unwrap_or_default();
+        let mut idx = 1usize;
+        while dest.exists() {
+            dest = target_dir.join(format!("{stem}_{idx}{ext}"));
+            idx += 1;
+        }
+    }
+    fs::rename(src, &dest)
+        .or_else(|_| {
+            fs::copy(src, &dest)?;
+            fs::remove_file(src)
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(dest)
+}
+
+pub fn move_files_detailed(paths: Vec<String>, target_dir: &str) -> DetailedMoveResult {
+    let target = Path::new(target_dir);
+    let mut moved = Vec::new();
+    let mut failed = Vec::new();
+
+    for raw in paths {
+        let src = Path::new(&raw);
+        match move_file_with_collision(src, target) {
+            Ok(dest) => moved.push(MoveEntry {
+                from: raw,
+                to: dest.to_string_lossy().to_string(),
+            }),
+            Err(error) => failed.push(FailedAction { path: raw, error }),
+        }
+    }
+
+    DetailedMoveResult { moved, failed }
+}
+
+pub fn restore_moved_files(entries: Vec<MoveEntry>) -> DetailedMoveResult {
+    let mut moved = Vec::new();
+    let mut failed = Vec::new();
+
+    for entry in entries {
+        let src = Path::new(&entry.to);
+        let orig = Path::new(&entry.from);
+        let Some(parent) = orig.parent() else {
+            failed.push(FailedAction {
+                path: entry.to,
+                error: "Не удалось определить исходную папку".to_string(),
+            });
+            continue;
+        };
+        if !parent.exists() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                failed.push(FailedAction {
+                    path: entry.to,
+                    error: e.to_string(),
+                });
+                continue;
+            }
+        }
+        let target_dest = if orig.exists() {
+            match move_file_with_collision(src, parent) {
+                Ok(d) => Ok(d),
+                Err(e) => Err(e),
+            }
+        } else {
+            fs::rename(src, orig)
+                .or_else(|_| {
+                    fs::copy(src, orig)?;
+                    fs::remove_file(src)
+                })
+                .map(|_| orig.to_path_buf())
+                .map_err(|e| e.to_string())
+        };
+
+        match target_dest {
+            Ok(dest) => moved.push(MoveEntry {
+                from: entry.to,
+                to: dest.to_string_lossy().to_string(),
+            }),
+            Err(error) => failed.push(FailedAction {
+                path: entry.to,
+                error,
+            }),
+        }
+    }
+
+    DetailedMoveResult { moved, failed }
+}
+
+fn validate_file_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Имя файла не может быть пустым".to_string());
+    }
+    if trimmed.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
+        return Err("Имя содержит недопустимые символы".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn rename_single_file(old_path: &str, new_name: &str) -> Result<RenameEntry, String> {
+    let clean_name = validate_file_name(new_name)?;
+    let src = Path::new(old_path);
+    let parent = src
+        .parent()
+        .ok_or_else(|| "Не удалось определить папку файла".to_string())?;
+    let dest = parent.join(&clean_name);
+
+    if src == dest {
+        return Ok(RenameEntry {
+            old_path: old_path.to_string(),
+            new_path: old_path.to_string(),
+            new_name: clean_name,
+            new_folder_name: parent
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Папка")
+                .to_string(),
+        });
+    }
+
+    if dest.exists() {
+        return Err(format!("Файл «{clean_name}» уже существует в этой папке"));
+    }
+
+    fs::rename(src, &dest).map_err(|e| format!("Не удалось переименовать: {e}"))?;
+    Ok(RenameEntry {
+        old_path: old_path.to_string(),
+        new_path: dest.to_string_lossy().to_string(),
+        new_name: clean_name,
+        new_folder_name: parent
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Папка")
+            .to_string(),
+    })
+}
+
+pub fn batch_rename_files(entries: Vec<BatchRenameInput>) -> BatchRenameResult {
+    let mut renamed = Vec::new();
+    let mut failed = Vec::new();
+
+    for entry in entries {
+        match rename_single_file(&entry.old_path, &entry.new_name) {
+            Ok(r) => renamed.push(r),
+            Err(error) => failed.push(FailedAction {
+                path: entry.old_path,
+                error,
+            }),
+        }
+    }
+
+    BatchRenameResult { renamed, failed }
+}
+
+fn year_month_from_ms(ms: u64) -> String {
+    if ms == 0 {
+        return "Без даты".to_string();
+    }
+    let days = (ms / 1000 / 86400) as i64;
+    // Civil-from-days algorithm (Howard Hinnant)
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}")
+}
+
+pub fn auto_organize_files(
+    inputs: Vec<AutoOrganizeInput>,
+    target_root: &str,
+    mode: &str,
+) -> DetailedMoveResult {
+    let root = Path::new(target_root);
+    let mut moved = Vec::new();
+    let mut failed = Vec::new();
+
+    for item in inputs {
+        let subfolder = if mode == "by_month" {
+            year_month_from_ms(item.modified_ms)
+        } else if item.is_document_likely {
+            "Документы".to_string()
+        } else {
+            match item.category.as_str() {
+                "screenshots" => "Скриншоты".to_string(),
+                "short_videos" => "Короткие видео".to_string(),
+                "memes_web" => "Мемы и картинки".to_string(),
+                "installers" => "Установщики и архивы".to_string(),
+                _ => "Прочие медиа".to_string(),
+            }
+        };
+
+        let target_dir = root.join(subfolder);
+        let src = Path::new(&item.path);
+        match move_file_with_collision(src, &target_dir) {
+            Ok(dest) => moved.push(MoveEntry {
+                from: item.path,
+                to: dest.to_string_lossy().to_string(),
+            }),
+            Err(error) => failed.push(FailedAction {
+                path: item.path,
+                error,
+            }),
+        }
+    }
+
+    DetailedMoveResult { moved, failed }
+}
+
+pub fn open_file_default(path: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer")
+            .arg(path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}

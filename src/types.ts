@@ -78,16 +78,61 @@ export interface OcrMatch {
   hint: string;
 }
 
+export type QuickColor = "amber" | "teal" | "sky" | "rose" | "violet" | "emerald";
+
+export interface QuickFolder {
+  id: string;
+  label: string;
+  path: string;
+  color: QuickColor;
+}
+
 export interface AppSettings {
   selectedFolders: string[];
   customFolders: string[];
   excludedFolders: string[];
   whitelistedPaths: string[];
+  quickFolders: QuickFolder[];
   includeSubfolders: boolean;
   includePackages: boolean;
   enableOcr: boolean;
   sortKey: SortKey;
 }
+
+export interface MoveEntry {
+  from: string;
+  to: string;
+}
+
+export interface DetailedMoveResult {
+  moved: MoveEntry[];
+  failed: FailedAction[];
+}
+
+export interface RenameEntry {
+  oldPath: string;
+  newPath: string;
+  newName: string;
+  newFolderName: string;
+}
+
+export interface BatchRenameResult {
+  renamed: RenameEntry[];
+  failed: FailedAction[];
+}
+
+export type UndoAction =
+  | {
+      kind: "move";
+      label: string;
+      entries: MoveEntry[];
+      snapshotItems: MediaItem[];
+    }
+  | {
+      kind: "rename";
+      label: string;
+      entries: RenameEntry[];
+    };
 
 export interface FailedAction {
   path: string;

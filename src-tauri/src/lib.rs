@@ -4,14 +4,26 @@ mod settings;
 
 use ocr::OcrMatch;
 use scanner::{
-    move_files_to_folder, reveal_in_explorer, scan_folders, trash_files, FolderOption,
-    MoveResult, ScanResult, TrashResult,
+    auto_organize_files, batch_rename_files, move_files_detailed, move_files_to_folder,
+    open_file_default, rename_single_file, restore_moved_files, reveal_in_explorer, scan_folders,
+    trash_files, AutoOrganizeInput, BatchRenameInput, BatchRenameResult, DetailedMoveResult,
+    FolderOption, MoveEntry, MoveResult, RenameEntry, ScanResult, TrashResult,
 };
-use settings::AppSettings;
+use settings::{AppSettings, QuickFolder};
 
 #[tauri::command]
 fn get_default_folders() -> Vec<FolderOption> {
     scanner::get_default_folders()
+}
+
+#[tauri::command]
+fn get_suggested_quick_folders() -> Vec<QuickFolder> {
+    settings::get_suggested_quick_folders()
+}
+
+#[tauri::command]
+fn create_folder_at(parent_dir: String, folder_name: String) -> Result<String, String> {
+    settings::create_folder_at(&parent_dir, &folder_name)
 }
 
 #[tauri::command]
@@ -65,6 +77,11 @@ fn open_in_explorer(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn open_with_default_app(path: String) -> Result<(), String> {
+    open_file_default(&path)
+}
+
+#[tauri::command]
 async fn organize_files(
     paths: Vec<String>,
     target_dir: String,
@@ -75,6 +92,48 @@ async fn organize_files(
         .map_err(|e| format!("Organize task failed: {e}"))
 }
 
+#[tauri::command]
+async fn move_files_to_target(
+    paths: Vec<String>,
+    target_dir: String,
+) -> Result<DetailedMoveResult, String> {
+    tauri::async_runtime::spawn_blocking(move || move_files_detailed(paths, &target_dir))
+        .await
+        .map_err(|e| format!("Move task failed: {e}"))
+}
+
+#[tauri::command]
+async fn undo_moved_files(entries: Vec<MoveEntry>) -> Result<DetailedMoveResult, String> {
+    tauri::async_runtime::spawn_blocking(move || restore_moved_files(entries))
+        .await
+        .map_err(|e| format!("Undo move task failed: {e}"))
+}
+
+#[tauri::command]
+async fn rename_file(old_path: String, new_name: String) -> Result<RenameEntry, String> {
+    tauri::async_runtime::spawn_blocking(move || rename_single_file(&old_path, &new_name))
+        .await
+        .map_err(|e| format!("Rename task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn batch_rename(entries: Vec<BatchRenameInput>) -> Result<BatchRenameResult, String> {
+    tauri::async_runtime::spawn_blocking(move || batch_rename_files(entries))
+        .await
+        .map_err(|e| format!("Batch rename task failed: {e}"))
+}
+
+#[tauri::command]
+async fn auto_organize(
+    inputs: Vec<AutoOrganizeInput>,
+    target_root: String,
+    mode: String,
+) -> Result<DetailedMoveResult, String> {
+    tauri::async_runtime::spawn_blocking(move || auto_organize_files(inputs, &target_root, &mode))
+        .await
+        .map_err(|e| format!("Auto-organize task failed: {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -82,13 +141,21 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             get_default_folders,
+            get_suggested_quick_folders,
+            create_folder_at,
             load_app_settings,
             save_app_settings,
             scan_media_folders,
             detect_documents_ocr,
             send_to_trash,
             open_in_explorer,
-            organize_files
+            open_with_default_app,
+            organize_files,
+            move_files_to_target,
+            undo_moved_files,
+            rename_file,
+            batch_rename,
+            auto_organize
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
