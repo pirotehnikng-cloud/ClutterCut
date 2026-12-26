@@ -1,0 +1,77 @@
+export type CategoryKey =
+  | "all"
+  | "screenshots"
+  | "short_videos"
+  | "memes_web"
+  | "duplicates"
+  | "old"
+  | "large"
+  | "other_media";
+
+export type SortKey = "newest" | "largest" | "oldest" | "name";
+export type ViewMode = "grid" | "list";
+
+export interface FolderOption {
+  id: string;
+  label: string;
+  path: string;
+  defaultSelected: boolean;
+}
+
+export interface MediaItem {
+  id: string;
+  name: string;
+  path: string;
+  folderName: string;
+  ext: string;
+  mediaKind: "image" | "video";
+  category: "screenshots" | "short_videos" | "memes_web" | "other_media";
+  reason: string;
+  sizeBytes: number;
+  modifiedMs: number;
+  width: number | null;
+  height: number | null;
+  durationSecs: number | null;
+  isDuplicate: boolean;
+  duplicateGroup: string | null;
+  isOld: boolean;
+  isLarge: boolean;
+}
+
+export interface ScanStats {
+  totalFiles: number;
+  totalBytes: number;
+  screenshotsCount: number;
+  screenshotsBytes: number;
+  shortVideosCount: number;
+  shortVideosBytes: number;
+  memesWebCount: number;
+  memesWebBytes: number;
+  otherMediaCount: number;
+  otherMediaBytes: number;
+  duplicatesCount: number;
+  duplicatesBytes: number;
+  scanDurationMs: number;
+}
+
+export interface ScanResult {
+  items: MediaItem[];
+  stats: ScanStats;
+  scannedFolders: string[];
+}
+
+export interface FailedAction {
+  path: string;
+  error: string;
+}
+
+export interface TrashResult {
+  trashedPaths: string[];
+  freedBytes: number;
+  failed: FailedAction[];
+}
+
+export interface MoveResult {
+  processedPaths: string[];
+  failed: FailedAction[];
+}

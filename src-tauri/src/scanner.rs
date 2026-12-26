@@ -1,0 +1,767 @@
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+use walkdir::{DirEntry, WalkDir};
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderOption {
+    pub id: String,
+    pub label: String,
+    pub path: String,
+    pub default_selected: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaItem {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub folder_name: String,
+    pub ext: String,
+    pub media_kind: String, // "image" | "video"
+    pub category: String,   // "screenshots" | "short_videos" | "memes_web" | "other_media"
+    pub reason: String,
+    pub size_bytes: u64,
+    pub modified_ms: u64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration_secs: Option<f64>,
+    pub is_duplicate: bool,
+    pub duplicate_group: Option<String>,
+    pub is_old: bool,
+    pub is_large: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanStats {
+    pub total_files: usize,
+    pub total_bytes: u64,
+    pub screenshots_count: usize,
+    pub screenshots_bytes: u64,
+    pub short_videos_count: usize,
+    pub short_videos_bytes: u64,
+    pub memes_web_count: usize,
+    pub memes_web_bytes: u64,
+    pub other_media_count: usize,
+    pub other_media_bytes: u64,
+    pub duplicates_count: usize,
+    pub duplicates_bytes: u64,
+    pub scan_duration_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanResult {
+    pub items: Vec<MediaItem>,
+    pub stats: ScanStats,
+    pub scanned_folders: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailedAction {
+    pub path: String,
+    pub error: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashResult {
+    pub trashed_paths: Vec<String>,
+    pub freed_bytes: u64,
+    pub failed: Vec<FailedAction>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveResult {
+    pub processed_paths: Vec<String>,
+    pub failed: Vec<FailedAction>,
+}
+
+pub fn get_default_folders() -> Vec<FolderOption> {
+    let mut folders = Vec::new();
+    let mut seen = HashSet::new();
+
+    let mut push_if_exists = |id: &str, label: &str, path_opt: Option<PathBuf>, selected: bool| {
+        if let Some(p) = path_opt {
+            if p.exists() && p.is_dir() {
+                let s = p.to_string_lossy().to_string();
+                let key = s.to_lowercase();
+                if seen.insert(key) {
+                    folders.push(FolderOption {
+                        id: id.to_string(),
+                        label: label.to_string(),
+                        path: s,
+                        default_selected: selected,
+                    });
+                }
+            }
+        }
+    };
+
+    let downloads = dirs::download_dir();
+    push_if_exists("downloads", "Загрузки (Downloads)", downloads.clone(), true);
+
+    if let Some(dl) = &downloads {
+        push_if_exists(
+            "telegram",
+            "Telegram Desktop",
+            Some(dl.join("Telegram Desktop")),
+            false,
+        );
+    }
+
+    push_if_exists("desktop", "Рабочий стол", dirs::desktop_dir(), true);
+
+    if let Some(pics) = dirs::picture_dir() {
+        push_if_exists(
+            "screenshots_en",
+            "Снимки экрана (Screenshots)",
+            Some(pics.join("Screenshots")),
+            true,
+        );
+        push_if_exists(
+            "screenshots_ru",
+            "Снимки экрана",
+            Some(pics.join("Снимки экрана")),
+            true,
+        );
+        push_if_exists("pictures", "Изображения", Some(pics), false);
+    }
+
+    push_if_exists("videos", "Видео", dirs::video_dir(), false);
+
+    folders
+}
+
+fn is_ignored_dir(entry: &DirEntry) -> bool {
+    if !entry.file_type().is_dir() {
+        return false;
+    }
+    let name = entry.file_name().to_string_lossy().to_lowercase();
+    matches!(
+        name.as_str(),
+        ".git"
+            | "node_modules"
+            | "target"
+            | "$recycle.bin"
+            | "system volume information"
+            | "appdata"
+            | ".venv"
+            | "__pycache__"
+    ) || name.starts_with('.')
+}
+
+fn is_image_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "avif"
+    )
+}
+
+fn is_video_ext(ext: &str) -> bool {
+    matches!(ext, "mp4" | "webm" | "mov" | "m4v" | "mkv" | "avi")
+}
+
+fn is_screen_resolution(w: u32, h: u32) -> bool {
+    let common = [
+        (1920, 1080),
+        (2560, 1440),
+        (3840, 2160),
+        (1366, 768),
+        (1280, 720),
+        (1440, 900),
+        (1600, 900),
+        (1680, 1050),
+        (2560, 1080),
+        (3440, 1440),
+        (2880, 1800),
+        (3024, 1964),
+    ];
+    if common.iter().any(|&(cw, ch)| (cw == w && ch == h) || (cw == h && ch == w)) {
+        return true;
+    }
+    // Tall mobile screen capture (aspect ratio ~9:16 to 9:21)
+    if h >= 1000 && w >= 450 && h as f64 / (w as f64) >= 1.72 {
+        return true;
+    }
+    false
+}
+
+fn looks_like_hash_or_messenger_name(stem_lower: &str) -> bool {
+    let messenger_prefixes = [
+        "photo_",
+        "img_",
+        "image_",
+        "sticker",
+        "meme",
+        "whatsapp",
+        "telegram",
+        "discord",
+        "unknown",
+        "unnamed",
+        "download",
+        "clip",
+        "video_",
+    ];
+    if messenger_prefixes.iter().any(|p| stem_lower.starts_with(p)) {
+        return true;
+    }
+    let hex_count = stem_lower.chars().filter(|c| c.is_ascii_hexdigit()).count();
+    stem_lower.len() >= 20 && hex_count >= stem_lower.len().saturating_sub(4)
+}
+
+fn read_mp4_duration_secs(path: &Path) -> Option<f64> {
+    let file = File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    let mut reader = BufReader::new(file);
+    find_mvhd_duration(&mut reader, 0, file_len)
+}
+
+fn find_mvhd_duration<R: Read + Seek>(
+    reader: &mut R,
+    start: u64,
+    end: u64,
+) -> Option<f64> {
+    let mut pos = start;
+    while pos + 8 <= end {
+        reader.seek(SeekFrom::Start(pos)).ok()?;
+        let mut header = [0u8; 8];
+        if reader.read_exact(&mut header).is_err() {
+            return None;
+        }
+        let size32 = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as u64;
+        let kind = &header[4..8];
+
+        let (box_size, header_len) = if size32 == 1 {
+            if pos + 16 > end {
+                return None;
+            }
+            let mut ext = [0u8; 8];
+            reader.read_exact(&mut ext).ok()?;
+            (u64::from_be_bytes(ext), 16u64)
+        } else if size32 == 0 {
+            (end.saturating_sub(pos), 8u64)
+        } else {
+            (size32, 8u64)
+        };
+
+        if box_size < header_len || pos + box_size > end {
+            return None;
+        }
+
+        let payload_start = pos + header_len;
+        let payload_end = pos + box_size;
+
+        if kind == b"moov" {
+            if let Some(dur) = find_mvhd_duration(reader, payload_start, payload_end) {
+                return Some(dur);
+            }
+        } else if kind == b"mvhd" {
+            let mut buf = [0u8; 32];
+            let to_read = (payload_end - payload_start).min(32) as usize;
+            if to_read < 20 {
+                return None;
+            }
+            reader.seek(SeekFrom::Start(payload_start)).ok()?;
+            reader.read_exact(&mut buf[..to_read]).ok()?;
+            let version = buf[0];
+            if version == 0 && to_read >= 20 {
+                let timescale = u32::from_be_bytes([buf[12], buf[13], buf[14], buf[15]]) as f64;
+                let duration = u32::from_be_bytes([buf[16], buf[17], buf[18], buf[19]]) as f64;
+                if timescale > 0.0 {
+                    return Some(duration / timescale);
+                }
+            } else if version == 1 && to_read >= 32 {
+                let timescale = u32::from_be_bytes([buf[20], buf[21], buf[22], buf[23]]) as f64;
+                let duration = u64::from_be_bytes([
+                    buf[24], buf[25], buf[26], buf[27], buf[28], buf[29], buf[30], buf[31],
+                ]) as f64;
+                if timescale > 0.0 {
+                    return Some(duration / timescale);
+                }
+            }
+            return None;
+        }
+
+        pos = payload_end;
+    }
+    None
+}
+
+fn sha256_file(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(16);
+    for b in digest.iter().take(8) {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    Some(hex)
+}
+
+fn classify_item(
+    path_lower: &str,
+    name_lower: &str,
+    stem_lower: &str,
+    ext: &str,
+    media_kind: &str,
+    size_bytes: u64,
+    dims: Option<(u32, u32)>,
+    duration_secs: Option<f64>,
+) -> (&'static str, String) {
+    if media_kind == "video" {
+        if let Some(dur) = duration_secs {
+            if dur <= 65.0 {
+                return (
+                    "short_videos",
+                    format!("Короткий ролик ({:.0} сек)", dur.round()),
+                );
+            }
+            return (
+                "other_media",
+                format!("Видео ({:.1} мин)", dur / 60.0),
+            );
+        }
+        if size_bytes <= 35 * 1024 * 1024 {
+            return (
+                "short_videos",
+                "Небольшой видеофайл (< 35 МБ)".to_string(),
+            );
+        }
+        return ("other_media", "Крупное видео".to_string());
+    }
+
+    // Images
+    let screenshot_keywords = [
+        "screenshot",
+        "screen shot",
+        "скриншот",
+        "снимок экрана",
+        "снимок",
+        "capture",
+        "lightshot",
+        "sharex",
+        "greenshot",
+        "bandicam",
+        "flameshot",
+        "clipboard",
+    ];
+    if screenshot_keywords
+        .iter()
+        .any(|k| name_lower.contains(k) || path_lower.contains("\\screenshots\\") || path_lower.contains("\\снимки экрана\\"))
+    {
+        return ("screenshots", "По имени/папке скриншота".to_string());
+    }
+
+    if ext == "png" && (stem_lower == "image" || stem_lower.starts_with("image (") || stem_lower.starts_with("pasted")) {
+        return ("screenshots", "PNG из буфера / браузера".to_string());
+    }
+
+    if let Some((w, h)) = dims {
+        if (ext == "png" || ext == "bmp") && is_screen_resolution(w, h) {
+            return ("screenshots", format!("Экранное разрешение {w}×{h}"));
+        }
+    }
+
+    // Memes / Web / Messenger clutter
+    if ext == "gif" {
+        if size_bytes > 700 * 1024 {
+            return ("short_videos", "Анимация GIF".to_string());
+        }
+        return ("memes_web", "GIF-картинка / реакция".to_string());
+    }
+
+    if ext == "webp" || ext == "avif" {
+        return ("memes_web", format!("Веб-формат .{ext}"));
+    }
+
+    if path_lower.contains("telegram")
+        || path_lower.contains("whatsapp")
+        || path_lower.contains("discord")
+        || looks_like_hash_or_messenger_name(stem_lower)
+    {
+        return ("memes_web", "Картинка из мессенджера / сети".to_string());
+    }
+
+    if let Some((w, h)) = dims {
+        if w <= 1280 && h <= 1280 && size_bytes < 900 * 1024 {
+            return ("memes_web", format!("Сжатая картинка {w}×{h}"));
+        }
+    }
+
+    ("other_media", "Обычное фото / изображение".to_string())
+}
+
+pub fn scan_folders(paths: Vec<String>, include_subfolders: bool) -> ScanResult {
+    let started = SystemTime::now();
+    let now_ms = started
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let ninety_days_ms: u64 = 90 * 24 * 60 * 60 * 1000;
+
+    let mut seen_paths = HashSet::new();
+    let mut scanned_folders = Vec::new();
+    let mut items = Vec::new();
+
+    for raw_folder in paths {
+        let trimmed = raw_folder.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let folder_path = PathBuf::from(trimmed);
+        if !folder_path.exists() || !folder_path.is_dir() {
+            continue;
+        }
+        scanned_folders.push(trimmed.to_string());
+
+        let mut walker = WalkDir::new(&folder_path).follow_links(false);
+        if !include_subfolders {
+            walker = walker.max_depth(1);
+        }
+
+        let iter = walker.into_iter().filter_entry(|e| !is_ignored_dir(e));
+
+        for entry in iter.flatten() {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let path = entry.path();
+            let path_str = path.to_string_lossy().to_string();
+            if !seen_paths.insert(path_str.to_lowercase()) {
+                continue;
+            }
+
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_lowercase())
+                .unwrap_or_default();
+
+            let media_kind = if is_image_ext(&ext) {
+                "image"
+            } else if is_video_ext(&ext) {
+                "video"
+            } else {
+                continue;
+            };
+
+            let meta = match entry.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let size_bytes = meta.len();
+            if size_bytes == 0 {
+                continue;
+            }
+
+            let modified_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+
+            let dims = if media_kind == "image" {
+                image::image_dimensions(path).ok()
+            } else {
+                None
+            };
+
+            let duration_secs = if media_kind == "video" && matches!(ext.as_str(), "mp4" | "mov" | "m4v") {
+                read_mp4_duration_secs(path)
+            } else {
+                None
+            };
+
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_string();
+            let stem_lower = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let name_lower = name.to_lowercase();
+            let path_lower = path_str.to_lowercase();
+
+            let folder_name = path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("Папка")
+                .to_string();
+
+            let (category, reason) = classify_item(
+                &path_lower,
+                &name_lower,
+                &stem_lower,
+                &ext,
+                media_kind,
+                size_bytes,
+                dims,
+                duration_secs,
+            );
+
+            let is_old = modified_ms > 0 && now_ms.saturating_sub(modified_ms) > ninety_days_ms;
+            let is_large = size_bytes >= 25 * 1024 * 1024;
+
+            items.push(MediaItem {
+                id: path_str.clone(),
+                name,
+                path: path_str,
+                folder_name,
+                ext,
+                media_kind: media_kind.to_string(),
+                category: category.to_string(),
+                reason,
+                size_bytes,
+                modified_ms,
+                width: dims.map(|d| d.0),
+                height: dims.map(|d| d.1),
+                duration_secs,
+                is_duplicate: false,
+                duplicate_group: None,
+                is_old,
+                is_large,
+            });
+        }
+    }
+
+    // Fast duplicate detection: only hash files that share an identical byte size
+    let mut size_buckets: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (idx, item) in items.iter().enumerate() {
+        size_buckets.entry(item.size_bytes).or_default().push(idx);
+    }
+
+    let mut hash_groups: HashMap<String, Vec<usize>> = HashMap::new();
+    for indices in size_buckets.values() {
+        if indices.len() < 2 {
+            continue;
+        }
+        for &idx in indices {
+            if let Some(hash) = sha256_file(Path::new(&items[idx].path)) {
+                hash_groups.entry(hash).or_default().push(idx);
+            }
+        }
+    }
+
+    for (hash, indices) in hash_groups {
+        if indices.len() >= 2 {
+            for idx in indices {
+                items[idx].is_duplicate = true;
+                items[idx].duplicate_group = Some(hash.clone());
+            }
+        }
+    }
+
+    // Sort newest first
+    items.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+
+    let mut stats = ScanStats {
+        total_files: items.len(),
+        total_bytes: 0,
+        screenshots_count: 0,
+        screenshots_bytes: 0,
+        short_videos_count: 0,
+        short_videos_bytes: 0,
+        memes_web_count: 0,
+        memes_web_bytes: 0,
+        other_media_count: 0,
+        other_media_bytes: 0,
+        duplicates_count: 0,
+        duplicates_bytes: 0,
+        scan_duration_ms: started.elapsed().map(|d| d.as_millis() as u64).unwrap_or(0),
+    };
+
+    for item in &items {
+        stats.total_bytes += item.size_bytes;
+        match item.category.as_str() {
+            "screenshots" => {
+                stats.screenshots_count += 1;
+                stats.screenshots_bytes += item.size_bytes;
+            }
+            "short_videos" => {
+                stats.short_videos_count += 1;
+                stats.short_videos_bytes += item.size_bytes;
+            }
+            "memes_web" => {
+                stats.memes_web_count += 1;
+                stats.memes_web_bytes += item.size_bytes;
+            }
+            _ => {
+                stats.other_media_count += 1;
+                stats.other_media_bytes += item.size_bytes;
+            }
+        }
+        if item.is_duplicate {
+            stats.duplicates_count += 1;
+            stats.duplicates_bytes += item.size_bytes;
+        }
+    }
+
+    ScanResult {
+        items,
+        stats,
+        scanned_folders,
+    }
+}
+
+pub fn trash_files(paths: Vec<String>) -> TrashResult {
+    let mut trashed_paths = Vec::new();
+    let mut failed = Vec::new();
+    let mut freed_bytes = 0u64;
+
+    for raw in paths {
+        let p = Path::new(&raw);
+        let size = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        match trash::delete(p) {
+            Ok(_) => {
+                freed_bytes += size;
+                trashed_paths.push(raw);
+            }
+            Err(e) => failed.push(FailedAction {
+                path: raw,
+                error: e.to_string(),
+            }),
+        }
+    }
+
+    TrashResult {
+        trashed_paths,
+        freed_bytes,
+        failed,
+    }
+}
+
+pub fn reveal_in_explorer(path: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer")
+            .args(["/select,", path])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .args(["-R", path])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let parent = Path::new(path)
+            .parent()
+            .unwrap_or_else(|| Path::new("/"))
+            .to_string_lossy()
+            .to_string();
+        Command::new("xdg-open")
+            .arg(parent)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+pub fn move_files_to_folder(
+    paths: Vec<String>,
+    target_dir: &str,
+    move_mode: bool,
+) -> MoveResult {
+    let target = Path::new(target_dir);
+    if !target.exists() {
+        if let Err(e) = fs::create_dir_all(target) {
+            return MoveResult {
+                processed_paths: vec![],
+                failed: paths
+                    .into_iter()
+                    .map(|p| FailedAction {
+                        path: p,
+                        error: format!("Не удалось создать папку: {e}"),
+                    })
+                    .collect(),
+            };
+        }
+    }
+
+    let mut processed_paths = Vec::new();
+    let mut failed = Vec::new();
+
+    for raw in paths {
+        let src = Path::new(&raw);
+        let file_name = match src.file_name() {
+            Some(n) => n,
+            None => {
+                failed.push(FailedAction {
+                    path: raw,
+                    error: "Некорректное имя файла".to_string(),
+                });
+                continue;
+            }
+        };
+
+        let mut dest = target.join(file_name);
+        if dest.exists() {
+            let stem = src
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("file");
+            let ext = src
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| format!(".{e}"))
+                .unwrap_or_default();
+            let mut idx = 1usize;
+            while dest.exists() {
+                dest = target.join(format!("{stem}_{idx}{ext}"));
+                idx += 1;
+            }
+        }
+
+        let res = if move_mode {
+            fs::rename(src, &dest).or_else(|_| {
+                fs::copy(src, &dest)?;
+                fs::remove_file(src)
+            })
+        } else {
+            fs::copy(src, &dest).map(|_| ())
+        };
+
+        match res {
+            Ok(_) => processed_paths.push(raw),
+            Err(e) => failed.push(FailedAction {
+                path: raw,
+                error: e.to_string(),
+            }),
+        }
+    }
+
+    MoveResult {
+        processed_paths,
+        failed,
+    }
+}
