@@ -154,7 +154,7 @@ export function App() {
   const [logOpen, setLogOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
 
-  const [appVersion, setAppVersion] = useState("0.5.0");
+  const [appVersion, setAppVersion] = useState("0.5.1");
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);

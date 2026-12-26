@@ -80,6 +80,7 @@ const DEMO_ITEMS: MediaItem[] = [
     category: "screenshots",
     reason: "1920×1080",
     sizeBytes: 1_840_000,
+    createdMs: Date.now() - 2 * 86400_000,
     modifiedMs: Date.now() - 2 * 86400_000,
     width: 1920,
     height: 1080,
@@ -102,6 +103,7 @@ const DEMO_ITEMS: MediaItem[] = [
     category: "memes_web",
     reason: ".webp",
     sizeBytes: 245_000,
+    createdMs: Date.now() - 18 * 86400_000,
     modifiedMs: Date.now() - 18 * 86400_000,
     width: 800,
     height: 800,
@@ -122,6 +124,7 @@ const DEMO_ITEMS: MediaItem[] = [
     category: "memes_web",
     reason: ".webp",
     sizeBytes: 245_000,
+    createdMs: Date.now() - 10 * 86400_000,
     modifiedMs: Date.now() - 10 * 86400_000,
     width: 800,
     height: 800,
@@ -142,6 +145,7 @@ const DEMO_ITEMS: MediaItem[] = [
     category: "installers",
     reason: "Installer (.exe)",
     sizeBytes: 94_500_000,
+    createdMs: Date.now() - 110 * 86400_000,
     modifiedMs: Date.now() - 110 * 86400_000,
     width: null,
     height: null,
@@ -162,6 +166,7 @@ const DEMO_ITEMS: MediaItem[] = [
     category: "broken_temp",
     reason: "Incomplete (.crdownload)",
     sizeBytes: 12_400_000,
+    createdMs: Date.now() - 5 * 86400_000,
     modifiedMs: Date.now() - 5 * 86400_000,
     width: null,
     height: null,
@@ -454,11 +459,11 @@ export async function autoOrganize(
 }
 
 export async function getAppVersion(): Promise<string> {
-  if (!isTauriEnv()) return "0.5.0";
+  if (!isTauriEnv()) return "0.5.1";
   try {
     return await getVersion();
   } catch {
-    return "0.5.0";
+    return "0.5.1";
   }
 }
 

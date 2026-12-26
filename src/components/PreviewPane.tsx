@@ -804,6 +804,13 @@ export function PreviewPane({
         )}
 
         <div className="meta-row">
+          <span className="meta-key">{t.createdLabel}</span>
+          <span className="meta-val">
+            {formatDate(item.createdMs || item.modifiedMs, lang)}
+          </span>
+        </div>
+
+        <div className="meta-row">
           <span className="meta-key">{t.modifiedLabel}</span>
           <span className="meta-val">{formatDate(item.modifiedMs, lang)}</span>
         </div>
@@ -812,7 +819,9 @@ export function PreviewPane({
           <span className="meta-key">{t.pathLabel}</span>
           <span
             className="meta-val"
-            style={{ fontSize: 11, color: "var(--text-muted)" }}
+            style={{ fontSize: 11, color: "var(--text-muted)", cursor: "pointer" }}
+            onClick={() => void navigator.clipboard?.writeText(item.path)}
+            title={t.pathCopied}
           >
             {item.path}
           </span>

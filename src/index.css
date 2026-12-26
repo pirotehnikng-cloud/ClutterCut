@@ -1608,3 +1608,43 @@ body,
   gap: 6px;
   color: #f87171;
 }
+
+/* v0.5.1 additions: Floating full-path hover tooltip */
+.hover-path-tooltip {
+  position: fixed;
+  z-index: 80;
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-panel);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hover-tip-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-main);
+  word-break: break-all;
+}
+
+.hover-tip-path {
+  font-size: 11px;
+  color: var(--cyan);
+  word-break: break-all;
+  line-height: 1.35;
+}
+
+.hover-tip-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}

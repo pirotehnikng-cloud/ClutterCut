@@ -42,6 +42,19 @@ export function formatDate(ms: number, lang: Lang = "ru"): string {
   }
 }
 
+export function formatShortDate(ms: number, lang: Lang = "ru"): string {
+  if (!ms) return "—";
+  try {
+    return new Intl.DateTimeFormat(lang === "en" ? "en-US" : "ru-RU", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "2-digit",
+    }).format(new Date(ms));
+  } catch {
+    return "—";
+  }
+}
+
 export function getCategoryMeta(
   cat: CategoryKey,
   lang: Lang = "ru"

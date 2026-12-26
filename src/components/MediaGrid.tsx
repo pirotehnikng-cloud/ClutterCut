@@ -29,7 +29,7 @@ import type {
   SortKey,
   ViewMode,
 } from "../types";
-import { formatBytes, formatDuration, getCategoryMeta } from "../utils/format";
+import { formatBytes, formatDate, formatDuration, formatShortDate, getCategoryMeta } from "../utils/format";
 import { DiskBar } from "./DiskBar";
 import { VideoThumbnail } from "./VideoThumbnail";
 
@@ -108,6 +108,11 @@ export function MediaGrid({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(680);
   const [rulesMenuOpen, setRulesMenuOpen] = useState(false);
+  const [hoveredTip, setHoveredTip] = useState<{
+    item: MediaItem;
+    x: number;
+    y: number;
+  } | null>(null);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -152,6 +157,7 @@ export function MediaGrid({
   }, [rowHeight, rowVirtualizer]);
 
   const handleDragStart = (e: DragEvent, item: MediaItem) => {
+    setHoveredTip(null);
     const draggedPaths =
       checkedIds.has(item.id) && checkedIds.size > 0
         ? Array.from(checkedIds)
@@ -379,7 +385,11 @@ export function MediaGrid({
           </div>
         </div>
       ) : (
-        <div ref={scrollRef} className="grid-scroll">
+        <div
+          ref={scrollRef}
+          className="grid-scroll"
+          onMouseLeave={() => setHoveredTip(null)}
+        >
           <div
             style={{
               height: rowVirtualizer.getTotalSize(),
@@ -418,6 +428,13 @@ export function MediaGrid({
                             isChecked ? "checked" : ""
                           }`}
                           onClick={() => onSelectItem(item)}
+                          onMouseEnter={(e) =>
+                            setHoveredTip({ item, x: e.clientX, y: e.clientY })
+                          }
+                          onMouseMove={(e) =>
+                            setHoveredTip({ item, x: e.clientX, y: e.clientY })
+                          }
+                          onMouseLeave={() => setHoveredTip(null)}
                         >
                           <div className="thumb-wrap">
                             <button
@@ -486,12 +503,12 @@ export function MediaGrid({
                           </div>
 
                           <div className="card-info">
-                            <div className="card-title" title={item.name}>
-                              {item.name}
-                            </div>
+                            <div className="card-title">{item.name}</div>
                             <div className="card-sub">
-                              <span>{item.folderName}</span>
-                              <span>{formatBytes(item.sizeBytes, lang)}</span>
+                              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {formatShortDate(item.createdMs || item.modifiedMs, lang)} · {item.folderName}
+                              </span>
+                              <span style={{ flexShrink: 0 }}>{formatBytes(item.sizeBytes, lang)}</span>
                             </div>
                           </div>
                         </div>
@@ -524,6 +541,13 @@ export function MediaGrid({
                       isChecked ? "checked" : ""
                     }`}
                     onClick={() => onSelectItem(item)}
+                    onMouseEnter={(e) =>
+                      setHoveredTip({ item, x: e.clientX, y: e.clientY })
+                    }
+                    onMouseMove={(e) =>
+                      setHoveredTip({ item, x: e.clientX, y: e.clientY })
+                    }
+                    onMouseLeave={() => setHoveredTip(null)}
                   >
                     <button
                       type="button"
@@ -591,11 +615,7 @@ export function MediaGrid({
                         textAlign: "right",
                       }}
                     >
-                      {item.width && item.height
-                        ? `${item.width}×${item.height}`
-                        : item.durationSecs !== null
-                        ? formatDuration(item.durationSecs)
-                        : item.ext.toUpperCase()}
+                      {formatShortDate(item.createdMs || item.modifiedMs, lang)}
                     </div>
 
                     <div
@@ -611,6 +631,35 @@ export function MediaGrid({
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {hoveredTip && (
+        <div
+          className="hover-path-tooltip"
+          style={{
+            left: Math.min(
+              Math.max(12, hoveredTip.x + 14),
+              typeof window !== "undefined" ? window.innerWidth - 360 : hoveredTip.x + 14
+            ),
+            top: Math.min(
+              Math.max(12, hoveredTip.y + 16),
+              typeof window !== "undefined" ? window.innerHeight - 130 : hoveredTip.y + 16
+            ),
+          }}
+        >
+          <div className="hover-tip-name">{hoveredTip.item.name}</div>
+          <div className="hover-tip-path">
+            {hoveredTip.item.path.startsWith("data:")
+              ? hoveredTip.item.folderName
+              : hoveredTip.item.path}
+          </div>
+          <div className="hover-tip-meta">
+            <span>
+              {t.createdLabel}: {formatDate(hoveredTip.item.createdMs || hoveredTip.item.modifiedMs, lang)}
+            </span>
+            <span>{formatBytes(hoveredTip.item.sizeBytes, lang)}</span>
           </div>
         </div>
       )}

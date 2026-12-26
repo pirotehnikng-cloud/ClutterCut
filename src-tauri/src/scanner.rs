@@ -41,6 +41,7 @@ pub struct MediaItem {
     pub category: String,   // "screenshots" | "short_videos" | "memes_web" | "installers" | "broken_temp" | "other_media"
     pub reason: String,
     pub size_bytes: u64,
+    pub created_ms: u64,
     pub modified_ms: u64,
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -540,6 +541,7 @@ struct CandidateEntry {
     ext: String,
     media_kind: String,
     size_bytes: u64,
+    created_ms: u64,
     modified_ms: u64,
 }
 
@@ -659,12 +661,20 @@ pub fn scan_folders(
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0);
 
+            let created_ms = meta
+                .created()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(modified_ms);
+
             candidates.push(CandidateEntry {
                 path_str,
                 path_key,
                 ext,
                 media_kind: media_kind.to_string(),
                 size_bytes,
+                created_ms,
                 modified_ms,
             });
             if candidates.len() % 250 == 0 {
@@ -746,6 +756,7 @@ pub fn scan_folders(
                 category: category.to_string(),
                 reason,
                 size_bytes: cand.size_bytes,
+                created_ms: cand.created_ms,
                 modified_ms: cand.modified_ms,
                 width: dims.map(|d| d.0),
                 height: dims.map(|d| d.1),

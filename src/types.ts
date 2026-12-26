@@ -47,6 +47,7 @@ export interface MediaItem {
     | "other_media";
   reason: string;
   sizeBytes: number;
+  createdMs: number;
   modifiedMs: number;
   width: number | null;
   height: number | null;
