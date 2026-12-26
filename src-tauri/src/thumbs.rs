@@ -46,9 +46,9 @@ fn extract_windows_shell_thumb(src: &Path, out_path: &Path) -> bool {
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::{
         CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
-        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HDC, HGDIOBJ,
     };
-    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+    use windows::Win32::System::Com::{CoInitializeEx, IBindCtx, COINIT_MULTITHREADED};
     use windows::Win32::UI::Shell::{
         IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
         SIIGBF_THUMBNAILONLY,
@@ -59,11 +59,12 @@ fn extract_windows_shell_thumb(src: &Path, out_path: &Path) -> bool {
     }
 
     let path_str = src.to_string_lossy();
-    let factory: IShellItemImageFactory =
-        match unsafe { SHCreateItemFromParsingName(&HSTRING::from(path_str.as_ref()), None) } {
-            Ok(f) => f,
-            Err(_) => return false,
-        };
+    let factory: IShellItemImageFactory = match unsafe {
+        SHCreateItemFromParsingName(&HSTRING::from(path_str.as_ref()), None::<&IBindCtx>)
+    } {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
 
     let hbm = match unsafe {
         factory.GetImage(
@@ -78,14 +79,14 @@ fn extract_windows_shell_thumb(src: &Path, out_path: &Path) -> bool {
     let mut bmp = BITMAP::default();
     let got_obj = unsafe {
         GetObjectW(
-            hbm.into(),
+            HGDIOBJ(hbm.0),
             std::mem::size_of::<BITMAP>() as i32,
             Some(&mut bmp as *mut _ as *mut c_void),
         )
     };
     if got_obj == 0 || bmp.bmWidth <= 0 || bmp.bmHeight <= 0 {
         unsafe {
-            let _ = DeleteObject(hbm.into());
+            let _ = DeleteObject(HGDIOBJ(hbm.0));
         }
         return false;
     }
@@ -101,7 +102,7 @@ fn extract_windows_shell_thumb(src: &Path, out_path: &Path) -> bool {
     bmi.bmiHeader.biCompression = BI_RGB.0;
 
     let mut bgra = vec![0u8; (w * h * 4) as usize];
-    let hdc = unsafe { CreateCompatibleDC(None) };
+    let hdc = unsafe { CreateCompatibleDC(HDC::default()) };
     let scan_lines = unsafe {
         GetDIBits(
             hdc,
@@ -115,7 +116,7 @@ fn extract_windows_shell_thumb(src: &Path, out_path: &Path) -> bool {
     };
     unsafe {
         let _ = DeleteDC(hdc);
-        let _ = DeleteObject(hbm.into());
+        let _ = DeleteObject(HGDIOBJ(hbm.0));
     }
 
     if scan_lines == 0 {
