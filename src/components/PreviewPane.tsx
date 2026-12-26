@@ -715,7 +715,11 @@ export function PreviewPane({
       </div>
 
       <div className="preview-actions">
-        <button className="btn btn-danger" onClick={onTrashSingleOrChecked}>
+        <button
+          className="btn btn-danger"
+          disabled={checkedCount === 0 && item.isRunningApp}
+          onClick={onTrashSingleOrChecked}
+        >
           <Trash2 size={15} />
           {checkedCount > 1
             ? `${t.toTrashBtn} (${checkedCount})`
@@ -749,6 +753,13 @@ export function PreviewPane({
       </div>
 
       <div className="preview-meta">
+        {item.isRunningApp && (
+          <div className="doc-warning">
+            <ShieldCheck size={14} />
+            <span>{t.runningBadge}</span>
+          </div>
+        )}
+
         {item.isDocumentLikely && (
           <div className="doc-warning-row">
             <div className="doc-warning" style={{ flex: 1 }}>
@@ -777,6 +788,8 @@ export function PreviewPane({
             ? ` · ${t.exactDup}`
             : item.isSimilar
             ? ` · ${t.visualSim}`
+            : item.isOldVersion
+            ? ` · ${t.oldVerBadge}`
             : ""}
         </div>
 

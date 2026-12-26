@@ -90,6 +90,9 @@ const DEMO_ITEMS: MediaItem[] = [
     duplicateGroup: null,
     isOld: false,
     isLarge: false,
+    isOldVersion: false,
+    versionGroup: null,
+    isRunningApp: false,
     isDocumentLikely: true,
     ocrHint: "Document / Receipt (OCR)",
   },
@@ -113,6 +116,9 @@ const DEMO_ITEMS: MediaItem[] = [
     duplicateGroup: "exact:a1b2c3d4",
     isOld: false,
     isLarge: false,
+    isOldVersion: false,
+    versionGroup: null,
+    isRunningApp: false,
   },
   {
     id: "demo-3",
@@ -134,6 +140,9 @@ const DEMO_ITEMS: MediaItem[] = [
     duplicateGroup: "exact:a1b2c3d4",
     isOld: false,
     isLarge: false,
+    isOldVersion: false,
+    versionGroup: null,
+    isRunningApp: false,
   },
   {
     id: "demo-4",
@@ -155,6 +164,9 @@ const DEMO_ITEMS: MediaItem[] = [
     duplicateGroup: null,
     isOld: true,
     isLarge: true,
+    isOldVersion: true,
+    versionGroup: "discordsetup-<ver>.exe",
+    isRunningApp: false,
   },
   {
     id: "demo-5",
@@ -176,6 +188,9 @@ const DEMO_ITEMS: MediaItem[] = [
     duplicateGroup: null,
     isOld: false,
     isLarge: false,
+    isOldVersion: false,
+    versionGroup: null,
+    isRunningApp: false,
   },
 ];
 
@@ -459,11 +474,11 @@ export async function autoOrganize(
 }
 
 export async function getAppVersion(): Promise<string> {
-  if (!isTauriEnv()) return "0.5.1";
+  if (!isTauriEnv()) return "0.6.0";
   try {
     return await getVersion();
   } catch {
-    return "0.5.1";
+    return "0.6.0";
   }
 }
 

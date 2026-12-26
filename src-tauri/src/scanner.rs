@@ -51,6 +51,9 @@ pub struct MediaItem {
     pub duplicate_group: Option<String>,
     pub is_old: bool,
     pub is_large: bool,
+    pub is_old_version: bool,
+    pub version_group: Option<String>,
+    pub is_running_app: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -573,6 +576,10 @@ pub fn scan_folders(
         .unwrap_or(0);
     let ninety_days_ms: u64 = 90 * 24 * 60 * 60 * 1000;
 
+    let current_exe_lower = std::env::current_exe()
+        .ok()
+        .map(|p| p.to_string_lossy().to_lowercase());
+
     let excluded_lower: Vec<String> = excluded_folders
         .into_iter()
         .map(|s| s.trim().trim_end_matches(['\\', '/']).to_lowercase())
@@ -740,6 +747,10 @@ pub fn scan_folders(
             let is_old =
                 cand.modified_ms > 0 && now_ms.saturating_sub(cand.modified_ms) > ninety_days_ms;
             let is_large = cand.size_bytes >= 25 * 1024 * 1024;
+            let is_running_app = current_exe_lower
+                .as_ref()
+                .map(|cur| cur == &cand.path_key)
+                .unwrap_or(false);
 
             let done = processed_counter.fetch_add(1, Ordering::Relaxed) + 1;
             if done % 100 == 0 || done == total_candidates {
@@ -766,6 +777,9 @@ pub fn scan_folders(
                 duplicate_group: None,
                 is_old,
                 is_large,
+                is_old_version: false,
+                version_group: None,
+                is_running_app,
             }
         })
         .collect();
@@ -890,6 +904,39 @@ pub fn scan_folders(
                 }
             }
         }
+    }
+
+    // 3. Detect older versions of the same installer/archive (e.g. App-v2.4.1.zip vs App-v2.5.0.zip)
+    let mut version_clusters: HashMap<String, Vec<(usize, Vec<u64>)>> = HashMap::new();
+    for (idx, item) in items.iter().enumerate() {
+        if item.category != "installers" {
+            continue;
+        }
+        let stem = Path::new(&item.name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&item.name);
+        if let Some((group_key, ver_tuple)) = extract_version_group(stem, &item.ext) {
+            version_clusters
+                .entry(group_key)
+                .or_default()
+                .push((idx, ver_tuple));
+        }
+    }
+
+    for (group_key, mut entries) in version_clusters {
+        if entries.len() < 2 {
+            continue;
+        }
+        entries.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| items[b.0].modified_ms.cmp(&items[a.0].modified_ms))
+        });
+        for &(idx, _) in entries.iter().skip(1) {
+            items[idx].is_old_version = true;
+            items[idx].version_group = Some(group_key.clone());
+        }
+        items[entries[0].0].version_group = Some(group_key);
     }
 
     items.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
@@ -1429,6 +1476,10 @@ pub fn open_file_default(path: &str) -> Result<(), String> {
 }
 
 pub fn find_empty_folders(paths: Vec<String>, excluded_folders: Vec<String>) -> Vec<String> {
+    let current_exe_lower = std::env::current_exe()
+        .ok()
+        .map(|p| p.to_string_lossy().to_lowercase());
+
     let excluded_lower: Vec<String> = excluded_folders
         .into_iter()
         .map(|s| s.trim().trim_end_matches(['\\', '/']).to_lowercase())
@@ -1574,6 +1625,61 @@ pub fn install_app_update(
     }
 }
 
+fn extract_version_group(stem: &str, ext: &str) -> Option<(String, Vec<u64>)> {
+    let bytes = stem.as_bytes();
+    let n = bytes.len();
+    let is_delim = |b: u8| matches!(b, b'-' | b'_' | b' ' | b'(' | b'[' | b'.' | b')' | b']');
+
+    let mut i = 0usize;
+    while i < n {
+        let at_boundary = i == 0 || is_delim(bytes[i - 1]);
+        if !at_boundary {
+            i += 1;
+            continue;
+        }
+
+        let mut j = i;
+        if j < n && (bytes[j] == b'v' || bytes[j] == b'V') {
+            j += 1;
+        }
+        if j >= n || !bytes[j].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+
+        let num_start = j;
+        while j < n && (bytes[j].is_ascii_digit() || bytes[j] == b'.') {
+            j += 1;
+        }
+        // Trim trailing dots if any
+        while j > num_start && bytes[j - 1] == b'.' {
+            j -= 1;
+        }
+
+        let end_boundary = j == n || is_delim(bytes[j]);
+        if end_boundary {
+            let ver_str = &stem[num_start..j];
+            let parts: Vec<&str> = ver_str.split('.').collect();
+            if parts.len() >= 2 && parts.iter().all(|p| !p.is_empty() && p.len() <= 5) {
+                if let Ok(nums) = parts.iter().map(|p| p.parse::<u64>()).collect::<Result<Vec<u64>, _>>() {
+                    let is_date = nums.len() == 3
+                        && (2000..=2099).contains(&nums[0])
+                        && (1..=12).contains(&nums[1])
+                        && (1..=31).contains(&nums[2]);
+                    if !is_date {
+                        let prefix = stem[..i].to_lowercase();
+                        let suffix = stem[j..].to_lowercase();
+                        let group_key = format!("{prefix}<ver>{suffix}.{}", ext.to_lowercase());
+                        return Some((group_key, nums));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1686,5 +1792,21 @@ mod tests {
         let ha = compute_dhash_from_image(&img_a).unwrap();
         let hb = compute_dhash_from_image(&img_b).unwrap();
         assert!((ha ^ hb).count_ones() <= 3);
+    }
+
+    #[test]
+    fn test_extract_version_group() {
+        let (k1, v1) = extract_version_group("ClutterCut_0.5.0_x64-portable", "exe").unwrap();
+        let (k2, v2) = extract_version_group("ClutterCut_0.4.0_x64-portable", "exe").unwrap();
+        assert_eq!(k1, k2);
+        assert!(v1 > v2);
+
+        let (a1, av1) = extract_version_group("AntiPod-v2.5.0-windows-x64", "zip").unwrap();
+        let (a2, av2) = extract_version_group("AntiPod-v2.4.1-windows-x64", "zip").unwrap();
+        assert_eq!(a1, a2);
+        assert!(av1 > av2);
+
+        // Date-like tokens should not be treated as software versions
+        assert!(extract_version_group("backup_2026.12.26_files", "zip").is_none());
     }
 }

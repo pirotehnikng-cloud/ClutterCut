@@ -56,10 +56,14 @@ interface MediaGridProps {
   viewMode: ViewMode;
   onViewModeChange: (val: ViewMode) => void;
   onSelectItem: (item: MediaItem) => void;
-  onToggleCheck: (id: string) => void;
+  onToggleCheck: (id: string, shiftKey?: boolean) => void;
   onSelectAllVisible: () => void;
   onClearChecks: () => void;
   onSelectRedundantDuplicates: () => void;
+  onSelectOldVersions: () => void;
+  extFilter: string | null;
+  onExtFilterChange: (ext: string | null) => void;
+  availableExts: Array<{ ext: string; count: number; bytes: number }>;
   onApplySmartRule: (rule: SmartRuleKey) => void;
   onOpenBatchRename: () => void;
   onOpenAutoOrganize: () => void;
@@ -91,6 +95,10 @@ export function MediaGrid({
   onSelectAllVisible,
   onClearChecks,
   onSelectRedundantDuplicates,
+  onSelectOldVersions,
+  extFilter,
+  onExtFilterChange,
+  availableExts,
   onApplySmartRule,
   onOpenBatchRename,
   onOpenAutoOrganize,
@@ -104,6 +112,7 @@ export function MediaGrid({
   const visibleBytes = items.reduce((acc, i) => acc + i.sizeBytes, 0);
   const checkedVisibleCount = items.filter((i) => checkedIds.has(i.id)).length;
   const hasDuplicatesInView = items.some((i) => i.isDuplicate || i.isSimilar);
+  const hasOldVersionsInView = items.some((i) => i.isOldVersion);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(680);
@@ -251,6 +260,31 @@ export function MediaGrid({
         onSelectCategory={onSelectCategory}
       />
 
+      {availableExts.length >= 2 && (
+        <div className="ext-chips-bar">
+          <button
+            type="button"
+            className={`ext-chip ${extFilter === null ? "active" : ""}`}
+            onClick={() => onExtFilterChange(null)}
+          >
+            {t.allExtsChip}
+          </button>
+          {availableExts.map((e) => (
+            <button
+              key={e.ext}
+              type="button"
+              className={`ext-chip ${extFilter === e.ext ? "active" : ""}`}
+              onClick={() =>
+                onExtFilterChange(extFilter === e.ext ? null : e.ext)
+              }
+              title={formatBytes(e.bytes, lang)}
+            >
+              .{e.ext.toUpperCase()} <span>({e.count})</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="subbar">
         <div>
           <strong>{catMeta.label}</strong>{" "}
@@ -307,6 +341,17 @@ export function MediaGrid({
               </div>
             )}
           </div>
+
+          {hasOldVersionsInView && (
+            <button
+              className="btn btn-cyan"
+              style={{ padding: "4px 9px", fontSize: 11.5 }}
+              onClick={onSelectOldVersions}
+            >
+              <Sparkles size={13} />
+              {t.keepLatestVersions}
+            </button>
+          )}
 
           {hasDuplicatesInView && (
             <button
@@ -427,7 +472,13 @@ export function MediaGrid({
                           className={`media-card ${isActive ? "active" : ""} ${
                             isChecked ? "checked" : ""
                           }`}
-                          onClick={() => onSelectItem(item)}
+                          onClick={(e) => {
+                            if (e.shiftKey) {
+                              onToggleCheck(item.id, true);
+                            } else {
+                              onSelectItem(item);
+                            }
+                          }}
                           onMouseEnter={(e) =>
                             setHoveredTip({ item, x: e.clientX, y: e.clientY })
                           }
@@ -442,16 +493,20 @@ export function MediaGrid({
                               className={`card-check ${isChecked ? "checked" : ""}`}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                onToggleCheck(item.id);
+                                onToggleCheck(item.id, e.shiftKey);
                               }}
                             >
                               {isChecked && <Check size={13} strokeWidth={3} />}
                             </button>
 
-                            {item.isDuplicate ? (
+                            {item.isRunningApp ? (
+                              <span className="badge-running">{t.runningBadge}</span>
+                            ) : item.isDuplicate ? (
                               <span className="badge-dup">{t.dupBadge}</span>
                             ) : item.isSimilar ? (
                               <span className="badge-sim">{t.simBadge}</span>
+                            ) : item.isOldVersion ? (
+                              <span className="badge-oldver">{t.oldVerBadge}</span>
                             ) : null}
 
                             {item.isDocumentLikely && (
@@ -540,7 +595,13 @@ export function MediaGrid({
                     className={`list-row ${isActive ? "active" : ""} ${
                       isChecked ? "checked" : ""
                     }`}
-                    onClick={() => onSelectItem(item)}
+                    onClick={(e) => {
+                      if (e.shiftKey) {
+                        onToggleCheck(item.id, true);
+                      } else {
+                        onSelectItem(item);
+                      }
+                    }}
                     onMouseEnter={(e) =>
                       setHoveredTip({ item, x: e.clientX, y: e.clientY })
                     }
@@ -555,7 +616,7 @@ export function MediaGrid({
                       style={{ position: "static" }}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onToggleCheck(item.id);
+                        onToggleCheck(item.id, e.shiftKey);
                       }}
                     >
                       {isChecked && <Check size={13} strokeWidth={3} />}

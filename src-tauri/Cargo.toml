@@ -1,6 +1,6 @@
 [package]
 name = "cluttercut"
-version = "0.5.1"
+version = "0.6.0"
 description = "Visual dual-pane PC media & downloads declutterer"
 authors = ["pirotehnikng-cloud"]
 edition = "2021"

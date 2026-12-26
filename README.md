@@ -10,6 +10,7 @@ A fast, visual dual-pane desktop utility for decluttering and organizing your PC
 - **Resizable Split Pane, Zoom, Rotate, Crop & EXIF Strip:** Drag the preview divider, zoom (`1x–6x`), rotate 90°, visually crop images, strip EXIF/GPS metadata, or compress to `≤1920px`.
 - **Broken & Temp Files + Empty Folders Cleanup:** Detects 0-byte files, incomplete downloads (`.crdownload`, `.part`, `.tmp`), and empty subfolders.
 - **Quick Target Buckets (`1`–`6` & Drag-and-Drop) + Batch Rename (`F2`) + Undo (`Ctrl+Z`):** Pin up to 6 folders, batch-rename with `{orig}`, `{date}`, `{n}`, auto-organize by month or category, and review all session actions in the Session Log.
+- **Range Selection (`Shift+Click` / `Ctrl+A`), Extension Chips & Version Cleanup:** Select ranges like Windows Explorer, filter by `.exe`/`.zip`/`.iso`/`.png` chips, inspect creation dates & full paths on hover, keep only the latest version of installers/archives in 1 click, and protect the currently running ClutterCut executable.
 - **Document Protection (Windows OCR) & In-App Self-Update:** Flags receipts/contracts via `Windows.Media.Ocr` with 1-click Docs folder routing, plus 1-click GitHub Releases updates.
 
 ## Keyboard Shortcuts
@@ -20,6 +21,7 @@ A fast, visual dual-pane desktop utility for decluttering and organizing your PC
 | `1` – `6` | Move selected (or current) file to Quick Folder 1–6 |
 | `F2` | Rename current file inline |
 | `Ctrl+Z` | Undo last move / auto-organize / rename |
+| `Shift+Click` / `Ctrl+A` | Range select / select all visible items |
 | `X` | Toggle selection checkbox |
 | `Space` | Keep and jump to next item |
 | `Del` | Move selected (or current) item to Recycle Bin |

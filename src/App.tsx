@@ -133,11 +133,13 @@ export function App() {
   const [thumbMap, setThumbMap] = useState<Record<string, string>>({});
   const [scanDurationMs, setScanDurationMs] = useState(0);
   const [activeCategory, setActiveCategory] = useState<CategoryKey>("all");
+  const [extFilter, setExtFilter] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
 
   const [activeId, setActiveId] = useState<string | null>(null);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+  const [anchorId, setAnchorId] = useState<string | null>(null);
   const [freedSessionBytes, setFreedSessionBytes] = useState(0);
   const [undoStack, setUndoStack] = useState<UndoAction[]>([]);
   const [sessionLog, setSessionLog] = useState<SessionLogEntry[]>([]);
@@ -154,7 +156,7 @@ export function App() {
   const [logOpen, setLogOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
 
-  const [appVersion, setAppVersion] = useState("0.5.1");
+  const [appVersion, setAppVersion] = useState("0.6.0");
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -455,7 +457,7 @@ export function App() {
     };
   }, [allItems]);
 
-  const filteredItems = useMemo(() => {
+  const categoryItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = allItems.filter((item) => {
       if (activeCategory === "screenshots" && item.category !== "screenshots")
@@ -504,6 +506,25 @@ export function App() {
     });
     return sorted;
   }, [allItems, activeCategory, searchQuery, settings.sortKey, lang]);
+
+  const availableExts = useMemo(() => {
+    const map = new Map<string, { ext: string; count: number; bytes: number }>();
+    for (const item of categoryItems) {
+      const ext = item.ext || "file";
+      const cur = map.get(ext) ?? { ext, count: 0, bytes: 0 };
+      cur.count += 1;
+      cur.bytes += item.sizeBytes;
+      map.set(ext, cur);
+    }
+    return Array.from(map.values())
+      .sort((a, b) => b.bytes - a.bytes)
+      .slice(0, 8);
+  }, [categoryItems]);
+
+  const filteredItems = useMemo(() => {
+    if (!extFilter) return categoryItems;
+    return categoryItems.filter((item) => item.ext === extFilter);
+  }, [categoryItems, extFilter]);
 
   const activeItem = useMemo(
     () =>
@@ -584,14 +605,46 @@ export function App() {
     }));
   };
 
-  const handleToggleCheck = (id: string) => {
-    setCheckedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
+  const handleToggleCheck = useCallback(
+    (id: string, shiftKey = false) => {
+      const targetItem = allItems.find((i) => i.id === id);
+      if (targetItem?.isRunningApp) {
+        showToast(
+          isEn
+            ? "Cannot select currently running ClutterCut executable"
+            : "Нельзя выбрать текущий запущенный ClutterCut.exe"
+        );
+        return;
+      }
+
+      if (shiftKey && anchorId) {
+        const idxA = filteredItems.findIndex((i) => i.id === anchorId);
+        const idxB = filteredItems.findIndex((i) => i.id === id);
+        if (idxA !== -1 && idxB !== -1) {
+          const [start, end] = idxA < idxB ? [idxA, idxB] : [idxB, idxA];
+          setCheckedIds((prev) => {
+            const next = new Set(prev);
+            for (let i = start; i <= end; i += 1) {
+              const row = filteredItems[i];
+              if (!row.isRunningApp) next.add(row.id);
+            }
+            return next;
+          });
+          setAnchorId(id);
+          return;
+        }
+      }
+
+      setCheckedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      setAnchorId(id);
+    },
+    [allItems, anchorId, filteredItems, isEn, showToast]
+  );
 
   const removeProcessedItems = useCallback(
     (paths: string[]) => {
@@ -619,9 +672,20 @@ export function App() {
 
   const trashPaths = useCallback(
     async (paths: string[]) => {
-      if (paths.length === 0) return;
+      const runningSet = new Set(
+        allItems.filter((i) => i.isRunningApp).map((i) => i.id)
+      );
+      const safePaths = paths.filter((p) => !runningSet.has(p));
+      if (safePaths.length < paths.length) {
+        showToast(
+          isEn
+            ? "Skipped currently running ClutterCut executable"
+            : "Текущий запущенный ClutterCut.exe защищён от удаления"
+        );
+      }
+      if (safePaths.length === 0) return;
       try {
-        const res = await sendToTrash(paths);
+        const res = await sendToTrash(safePaths);
         if (res.trashedPaths.length > 0) {
           removeProcessedItems(res.trashedPaths);
           setFreedSessionBytes((prev) => prev + res.freedBytes);
@@ -642,7 +706,7 @@ export function App() {
         showToast(String(err));
       }
     },
-    [removeProcessedItems, showToast, appendLog, isEn]
+    [allItems, removeProcessedItems, showToast, appendLog, isEn]
   );
 
   const performMoveToDir = useCallback(
@@ -995,7 +1059,7 @@ export function App() {
       );
       appendLog("whitelist", item.name);
     },
-    [removeProcessedItems, showToast, appendLog, isEn]
+    [allItems, removeProcessedItems, showToast, appendLog, isEn]
   );
 
   const handleSelectRedundantDuplicates = useCallback(() => {
@@ -1035,6 +1099,25 @@ export function App() {
     }
   }, [filteredItems, showToast, isEn]);
 
+  const handleSelectOldVersions = useCallback(() => {
+    const picked = new Set<string>();
+    let bytes = 0;
+    for (const item of filteredItems) {
+      if (item.isOldVersion && !item.isRunningApp) {
+        picked.add(item.id);
+        bytes += item.sizeBytes;
+      }
+    }
+    setCheckedIds(picked);
+    if (picked.size > 0) {
+      showToast(
+        isEn
+          ? `Selected ${picked.size} old versions (${formatBytes(bytes, "en")}), latest kept`
+          : `Выбрано старых версий: ${picked.size} (${formatBytes(bytes, "ru")}), свежие сохранены`
+      );
+    }
+  }, [filteredItems, showToast, isEn]);
+
   const handleApplySmartRule = useCallback(
     (rule: SmartRuleKey) => {
       const now = Date.now();
@@ -1043,7 +1126,7 @@ export function App() {
       let bytes = 0;
 
       for (const item of filteredItems) {
-        if (item.isDocumentLikely) continue;
+        if (item.isDocumentLikely || item.isRunningApp) continue;
         const ageDays = item.modifiedMs > 0 ? (now - item.modifiedMs) / dayMs : 0;
         const match =
           (rule === "old_screenshots_30" &&
@@ -1156,6 +1239,15 @@ export function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         void handleUndo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        setCheckedIds((prev) => {
+          const next = new Set(prev);
+          for (const item of filteredItems) {
+            if (!item.isDocumentLikely && !item.isRunningApp) next.add(item.id);
+          }
+          return next;
+        });
       } else if (e.key === "F2" && activeItem) {
         e.preventDefault();
         setRenamingId(activeItem.id);
@@ -1213,6 +1305,7 @@ export function App() {
     settings.quickFolders,
     handleKeepAndNext,
     handleMoveToQuickFolder,
+    handleToggleCheck,
     handleUndo,
     trashPaths,
   ]);
@@ -1254,6 +1347,7 @@ export function App() {
         activeCategory={activeCategory}
         onSelectCategory={(cat) => {
           setActiveCategory(cat);
+          setExtFilter(null);
           setActiveId(null);
         }}
         stats={stats}
@@ -1295,6 +1389,7 @@ export function App() {
         activeCategory={activeCategory}
         onSelectCategory={(cat) => {
           setActiveCategory(cat);
+          setExtFilter(null);
           setActiveId(null);
         }}
         activeId={activeItem?.id ?? null}
@@ -1313,13 +1408,17 @@ export function App() {
           setCheckedIds((prev) => {
             const next = new Set(prev);
             for (const item of filteredItems) {
-              if (!item.isDocumentLikely) next.add(item.id);
+              if (!item.isDocumentLikely && !item.isRunningApp) next.add(item.id);
             }
             return next;
           })
         }
         onClearChecks={() => setCheckedIds(new Set())}
         onSelectRedundantDuplicates={handleSelectRedundantDuplicates}
+        onSelectOldVersions={handleSelectOldVersions}
+        extFilter={extFilter}
+        onExtFilterChange={setExtFilter}
+        availableExts={availableExts}
         onApplySmartRule={handleApplySmartRule}
         onOpenBatchRename={() => {
           if (checkedItemsList.length > 0) setBatchRenameOpen(true);

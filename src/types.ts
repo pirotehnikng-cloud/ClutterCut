@@ -57,6 +57,9 @@ export interface MediaItem {
   duplicateGroup: string | null;
   isOld: boolean;
   isLarge: boolean;
+  isOldVersion: boolean;
+  versionGroup: string | null;
+  isRunningApp: boolean;
   isDocumentLikely?: boolean;
   ocrHint?: string;
 }
