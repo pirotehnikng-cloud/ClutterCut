@@ -1,6 +1,9 @@
+import { useState } from "react";
 import {
+  BookmarkPlus,
   Clock,
   Copy,
+  FileSpreadsheet,
   FileText,
   FileWarning,
   Film,
@@ -21,7 +24,13 @@ import {
 } from "lucide-react";
 import logoUrl from "../assets/logo.png";
 import { UI_TEXT, type Lang } from "../i18n";
-import type { CategoryKey, FolderOption, ScanProgress, ScanStats } from "../types";
+import type {
+  CategoryKey,
+  FolderOption,
+  ScanProfile,
+  ScanProgress,
+  ScanStats,
+} from "../types";
 import { formatBytes, getCategoryMeta } from "../utils/format";
 
 interface SidebarProps {
@@ -34,6 +43,11 @@ interface SidebarProps {
   onRemoveCustomFolder: (path: string) => void;
   includeSubfolders: boolean;
   onToggleSubfolders: (val: boolean) => void;
+  scanProfiles: ScanProfile[];
+  activeProfileId: string | null;
+  onApplyProfile: (profileId: string) => void;
+  onSaveProfile: (name: string) => void;
+  onDeleteProfile: (profileId: string) => void;
   onScan: () => void;
   isScanning: boolean;
   scanProgress: ScanProgress | null;
@@ -47,6 +61,7 @@ interface SidebarProps {
   oldBytes: number;
   largeCount: number;
   largeBytes: number;
+  heavyFoldersCount: number;
   checkedCount: number;
   checkedBytes: number;
   freedSessionBytes: number;
@@ -55,6 +70,7 @@ interface SidebarProps {
   rulesCount: number;
   logCount: number;
   onOpenEmptyFolders: () => void;
+  onOpenHeavyFolders: () => void;
   onOpenLog: () => void;
   onOpenSettings: () => void;
   onOpenAbout: () => void;
@@ -66,6 +82,7 @@ const CATEGORY_ORDER: CategoryKey[] = [
   "short_videos",
   "memes_web",
   "installers",
+  "docs_files",
   "broken_temp",
   "duplicates",
   "documents",
@@ -86,6 +103,8 @@ function CategoryIcon({ cat }: { cat: CategoryKey }) {
       return <Sparkles size={15} className="text-amber-400" />;
     case "installers":
       return <Package size={15} className="text-pink-400" />;
+    case "docs_files":
+      return <FileSpreadsheet size={15} className="text-cyan-400" />;
     case "broken_temp":
       return <FileWarning size={15} className="text-red-400" />;
     case "duplicates":
@@ -111,6 +130,11 @@ export function Sidebar({
   onRemoveCustomFolder,
   includeSubfolders,
   onToggleSubfolders,
+  scanProfiles,
+  activeProfileId,
+  onApplyProfile,
+  onSaveProfile,
+  onDeleteProfile,
   onScan,
   isScanning,
   scanProgress,
@@ -124,6 +148,7 @@ export function Sidebar({
   oldBytes,
   largeCount,
   largeBytes,
+  heavyFoldersCount,
   checkedCount,
   checkedBytes,
   freedSessionBytes,
@@ -132,11 +157,14 @@ export function Sidebar({
   rulesCount,
   logCount,
   onOpenEmptyFolders,
+  onOpenHeavyFolders,
   onOpenLog,
   onOpenSettings,
   onOpenAbout,
 }: SidebarProps) {
   const t = UI_TEXT[lang];
+  const [addingProfile, setAddingProfile] = useState(false);
+  const [profileDraft, setProfileDraft] = useState("");
 
   const getCatStats = (cat: CategoryKey): [number, number] => {
     if (!stats) return [0, 0];
@@ -151,6 +179,8 @@ export function Sidebar({
         return [stats.memesWebCount, stats.memesWebBytes];
       case "installers":
         return [stats.installersCount, stats.installersBytes];
+      case "docs_files":
+        return [stats.docsFilesCount, stats.docsFilesBytes];
       case "broken_temp":
         return [stats.brokenTempCount, stats.brokenTempBytes];
       case "duplicates":
@@ -214,6 +244,81 @@ export function Sidebar({
             </button>
           </div>
 
+          <div className="profile-bar">
+            <select
+              className="select-input"
+              style={{ flex: 1, minWidth: 0, padding: "4px 7px", fontSize: 11.5 }}
+              value={activeProfileId ?? "custom"}
+              onChange={(e) => onApplyProfile(e.target.value)}
+              title={t.profilesTitle}
+            >
+              <option value="custom">{t.profileCustom}</option>
+              <option value="preset-downloads">
+                {lang === "en" ? "Preset: Downloads Only" : "Пресет: Только Загрузки"}
+              </option>
+              <option value="preset-media">
+                {lang === "en" ? "Preset: Screenshots & Media" : "Пресет: Скрины и видео"}
+              </option>
+              <option value="preset-full">
+                {lang === "en" ? "Preset: Full PC Audit" : "Пресет: Полный аудит"}
+              </option>
+              {scanProfiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  ★ {p.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="icon-btn-sm"
+              onClick={() => setAddingProfile((v) => !v)}
+              title={t.saveProfileBtn}
+            >
+              <BookmarkPlus size={14} />
+            </button>
+            {activeProfileId &&
+              scanProfiles.some((p) => p.id === activeProfileId) && (
+                <button
+                  type="button"
+                  className="icon-btn-sm"
+                  onClick={() => onDeleteProfile(activeProfileId)}
+                  title={t.deleteProfileTitle}
+                >
+                  <Trash2 size={13} color="#f87171" />
+                </button>
+              )}
+          </div>
+
+          {addingProfile && (
+            <form
+              className="profile-add-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const clean = profileDraft.trim();
+                if (!clean) return;
+                onSaveProfile(clean);
+                setProfileDraft("");
+                setAddingProfile(false);
+              }}
+            >
+              <input
+                className="rename-inline-input"
+                style={{ fontSize: 11.5, padding: "4px 7px" }}
+                placeholder={t.saveProfilePlaceholder}
+                value={profileDraft}
+                onChange={(e) => setProfileDraft(e.target.value)}
+                autoFocus
+              />
+              <button
+                type="submit"
+                className="btn btn-cyan"
+                style={{ padding: "4px 8px", fontSize: 11 }}
+              >
+                OK
+              </button>
+            </form>
+          )}
+
           <div className="folder-list">
             {folders.map((folder) => {
               const checked = selectedFolders.has(folder.path);
@@ -273,16 +378,35 @@ export function Sidebar({
             </span>
           </button>
 
-          <button
-            type="button"
-            className="btn"
-            style={{ width: "100%", marginTop: 6, padding: "6px 10px", fontSize: 12 }}
-            onClick={onOpenEmptyFolders}
-            disabled={selectedFolders.size === 0}
-          >
-            <FolderX size={14} color="#fbbf24" />
-            {t.emptyFoldersBtn}
-          </button>
+          <div className="sidebar-tools-2">
+            <button
+              type="button"
+              className="btn"
+              style={{ padding: "6px 8px", fontSize: 11.5, justifyContent: "center" }}
+              onClick={onOpenEmptyFolders}
+              disabled={selectedFolders.size === 0}
+              title={t.emptyFoldersBtn}
+            >
+              <FolderX size={13} color="#fbbf24" />
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {t.emptyFoldersBtn}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="btn"
+              style={{ padding: "6px 8px", fontSize: 11.5, justifyContent: "center" }}
+              onClick={onOpenHeavyFolders}
+              disabled={heavyFoldersCount === 0}
+              title={t.heavyFoldersBtn}
+            >
+              <HardDrive size={13} color="#38bdf8" />
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {t.heavyFoldersBtn}
+              </span>
+            </button>
+          </div>
         </div>
 
         <div>

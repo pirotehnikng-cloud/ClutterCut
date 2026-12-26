@@ -21,6 +21,7 @@ import type {
   ThumbResult,
   TrashResult,
   UpdateCheckResult,
+  ZipPreviewResult,
 } from "../types";
 
 export const REPO_URL = "https://github.com/pirotehnikng-cloud/ClutterCut";
@@ -46,7 +47,13 @@ const DEFAULT_SETTINGS: AppSettings = {
   quickFolders: [],
   includeSubfolders: true,
   includePackages: true,
+  includeDocs: true,
   enableOcr: true,
+  minimizeToTray: true,
+  autostart: false,
+  watchdogGb: 2,
+  scanProfiles: [],
+  activeProfileId: null,
   sortKey: "newest",
   language: "ru",
   theme: "dark",
@@ -192,6 +199,79 @@ const DEMO_ITEMS: MediaItem[] = [
     versionGroup: null,
     isRunningApp: false,
   },
+  {
+    id: "demo-6",
+    name: "AntiPod-v2.5.0-windows-x64.zip",
+    path: "C:\\Users\\Demo\\Downloads\\AntiPod-v2.5.0-windows-x64.zip",
+    folderName: "Downloads",
+    ext: "zip",
+    mediaKind: "package",
+    category: "installers",
+    reason: "Archive (.zip)",
+    sizeBytes: 3_620_000,
+    createdMs: Date.now() - 3 * 86400_000,
+    modifiedMs: Date.now() - 3 * 86400_000,
+    width: null,
+    height: null,
+    durationSecs: null,
+    isDuplicate: false,
+    isSimilar: false,
+    duplicateGroup: null,
+    isOld: false,
+    isLarge: false,
+    isOldVersion: false,
+    versionGroup: "antipod-v<ver>-windows-x64.zip",
+    isRunningApp: false,
+  },
+  {
+    id: "demo-7",
+    name: "AntiPod-v2.4.1-windows-x64.zip",
+    path: "C:\\Users\\Demo\\Downloads\\AntiPod-v2.4.1-windows-x64.zip",
+    folderName: "Downloads",
+    ext: "zip",
+    mediaKind: "package",
+    category: "installers",
+    reason: "Archive (.zip)",
+    sizeBytes: 3_610_000,
+    createdMs: Date.now() - 12 * 86400_000,
+    modifiedMs: Date.now() - 12 * 86400_000,
+    width: null,
+    height: null,
+    durationSecs: null,
+    isDuplicate: false,
+    isSimilar: false,
+    duplicateGroup: null,
+    isOld: false,
+    isLarge: false,
+    isOldVersion: true,
+    versionGroup: "antipod-v<ver>-windows-x64.zip",
+    isRunningApp: false,
+  },
+  {
+    id: "demo-8",
+    name: "Invoice_Dec_2026.pdf",
+    path: "C:\\Users\\Demo\\Downloads\\Invoice_Dec_2026.pdf",
+    folderName: "Downloads",
+    ext: "pdf",
+    mediaKind: "doc",
+    category: "docs_files",
+    reason: "PDF Document",
+    sizeBytes: 418_000,
+    createdMs: Date.now() - 4 * 86400_000,
+    modifiedMs: Date.now() - 4 * 86400_000,
+    width: null,
+    height: null,
+    durationSecs: null,
+    isDuplicate: false,
+    isSimilar: false,
+    duplicateGroup: null,
+    isOld: false,
+    isLarge: false,
+    isOldVersion: false,
+    versionGroup: null,
+    isRunningApp: false,
+    isDocumentLikely: true,
+  },
 ];
 
 export async function listenScanProgress(
@@ -199,6 +279,13 @@ export async function listenScanProgress(
 ): Promise<UnlistenFn> {
   if (!isTauriEnv()) return () => {};
   return listen<ScanProgress>("scan-progress", (e) => handler(e.payload));
+}
+
+export async function listenTrayQuickScan(
+  handler: () => void
+): Promise<UnlistenFn> {
+  if (!isTauriEnv()) return () => {};
+  return listen<void>("tray-quick-scan", () => handler());
 }
 
 export async function getDefaultFolders(): Promise<FolderOption[]> {
@@ -275,17 +362,25 @@ export async function scanMediaFolders(
   paths: string[],
   includeSubfolders: boolean,
   includePackages: boolean,
+  includeDocs: boolean,
   excludedFolders: string[],
   whitelistedPaths: string[]
 ): Promise<ScanResult> {
   if (!isTauriEnv()) {
     const wl = new Set(whitelistedPaths.map((s) => s.toLowerCase()));
     const filtered = DEMO_ITEMS.filter(
-      (i) => (includePackages || i.mediaKind !== "package") && !wl.has(i.id.toLowerCase())
+      (i) =>
+        (includePackages || i.mediaKind !== "package") &&
+        (includeDocs || i.mediaKind !== "doc") &&
+        !wl.has(i.id.toLowerCase())
     );
     return {
       items: filtered,
       scannedFolders: paths,
+      heavyFolders: [
+        { path: "C:\\Users\\Demo\\Downloads", name: "Downloads", fileCount: 6, totalBytes: 114_793_000 },
+        { path: "C:\\Users\\Demo\\Pictures\\Screenshots", name: "Screenshots", fileCount: 1, totalBytes: 1_840_000 },
+      ],
       stats: {
         totalFiles: filtered.length,
         totalBytes: filtered.reduce((a, b) => a + b.sizeBytes, 0),
@@ -296,7 +391,9 @@ export async function scanMediaFolders(
         memesWebCount: filtered.filter((i) => i.category === "memes_web").length,
         memesWebBytes: 490_000,
         installersCount: filtered.filter((i) => i.category === "installers").length,
-        installersBytes: 94_500_000,
+        installersBytes: 101_730_000,
+        docsFilesCount: filtered.filter((i) => i.category === "docs_files").length,
+        docsFilesBytes: 418_000,
         brokenTempCount: filtered.filter((i) => i.category === "broken_temp").length,
         brokenTempBytes: 12_400_000,
         otherMediaCount: 0,
@@ -311,9 +408,47 @@ export async function scanMediaFolders(
     paths,
     includeSubfolders,
     includePackages,
+    includeDocs,
     excludedFolders,
     whitelistedPaths,
   });
+}
+
+export async function inspectZipArchive(path: string): Promise<ZipPreviewResult> {
+  if (!isTauriEnv()) {
+    return {
+      totalEntries: 3,
+      totalUncompressed: 4_850_000,
+      entries: [
+        { name: "antipod.exe", compressedBytes: 2_100_000, uncompressedBytes: 4_600_000, isDir: false },
+        { name: "resources/config.json", compressedBytes: 1_200, uncompressedBytes: 4_200, isDir: false },
+        { name: "README.txt", compressedBytes: 800, uncompressedBytes: 2_100, isDir: false },
+      ],
+    };
+  }
+  return invoke<ZipPreviewResult>("inspect_zip_archive", { path });
+}
+
+export async function previewTextFile(path: string): Promise<string> {
+  if (!isTauriEnv()) {
+    return "Demo text preview content...";
+  }
+  return invoke<string>("preview_text_file", { path });
+}
+
+export async function copyImageClipboard(path: string): Promise<void> {
+  if (!isTauriEnv()) return;
+  return invoke<void>("copy_image_clipboard", { path });
+}
+
+export async function getAutostartEnabled(): Promise<boolean> {
+  if (!isTauriEnv()) return false;
+  return invoke<boolean>("get_autostart_enabled");
+}
+
+export async function setAutostartEnabled(enabled: boolean): Promise<void> {
+  if (!isTauriEnv()) return;
+  return invoke<void>("set_autostart_enabled", { enabled });
 }
 
 export async function detectDocumentsOcr(paths: string[]): Promise<OcrMatch[]> {
@@ -474,11 +609,11 @@ export async function autoOrganize(
 }
 
 export async function getAppVersion(): Promise<string> {
-  if (!isTauriEnv()) return "0.6.0";
+  if (!isTauriEnv()) return "0.7.0";
   try {
     return await getVersion();
   } catch {
-    return "0.6.0";
+    return "0.7.0";
   }
 }
 

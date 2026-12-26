@@ -71,6 +71,8 @@ export function getCategoryMeta(
         return { label: "Memes & Web", hint: "WebP, reactions, messenger images" };
       case "installers":
         return { label: "Installers & Archives", hint: "Downloaded .exe, .msi, .zip, .rar, .7z, .iso" };
+      case "docs_files":
+        return { label: "Docs & Torrents", hint: "PDFs, .torrent, notes, JSON, CSV, and Office docs" };
       case "broken_temp":
         return { label: "Broken & Temp", hint: "0-byte files and incomplete .crdownload/.part/.tmp" };
       case "duplicates":
@@ -97,6 +99,8 @@ export function getCategoryMeta(
       return { label: "Мемы и веб-хлам", hint: "WebP, реакции, картинки из мессенджеров" };
     case "installers":
       return { label: "Установщики и архивы", hint: "Скачанные .exe, .msi, .zip, .rar, .7z, .iso" };
+    case "docs_files":
+      return { label: "Документы и торренты", hint: "PDF, .torrent, TXT, JSON, CSV и таблицы Office" };
     case "broken_temp":
       return { label: "Битые и временные", hint: "Файлы 0 Б и недокачанные .crdownload/.part/.tmp" };
     case "duplicates":

@@ -6,6 +6,7 @@ export type CategoryKey =
   | "short_videos"
   | "memes_web"
   | "installers"
+  | "docs_files"
   | "broken_temp"
   | "duplicates"
   | "documents"
@@ -37,12 +38,13 @@ export interface MediaItem {
   path: string;
   folderName: string;
   ext: string;
-  mediaKind: "image" | "video" | "package" | "broken";
+  mediaKind: "image" | "video" | "package" | "doc" | "broken";
   category:
     | "screenshots"
     | "short_videos"
     | "memes_web"
     | "installers"
+    | "docs_files"
     | "broken_temp"
     | "other_media";
   reason: string;
@@ -64,6 +66,35 @@ export interface MediaItem {
   ocrHint?: string;
 }
 
+export interface FolderSummary {
+  path: string;
+  name: string;
+  fileCount: number;
+  totalBytes: number;
+}
+
+export interface ZipEntryInfo {
+  name: string;
+  compressedBytes: number;
+  uncompressedBytes: number;
+  isDir: boolean;
+}
+
+export interface ZipPreviewResult {
+  entries: ZipEntryInfo[];
+  totalEntries: number;
+  totalUncompressed: number;
+}
+
+export interface ScanProfile {
+  id: string;
+  name: string;
+  folders: string[];
+  includeSubfolders: boolean;
+  includePackages: boolean;
+  includeDocs: boolean;
+}
+
 export interface ScanStats {
   totalFiles: number;
   totalBytes: number;
@@ -75,6 +106,8 @@ export interface ScanStats {
   memesWebBytes: number;
   installersCount: number;
   installersBytes: number;
+  docsFilesCount: number;
+  docsFilesBytes: number;
   brokenTempCount: number;
   brokenTempBytes: number;
   otherMediaCount: number;
@@ -88,6 +121,7 @@ export interface ScanResult {
   items: MediaItem[];
   stats: ScanStats;
   scannedFolders: string[];
+  heavyFolders: FolderSummary[];
 }
 
 export interface OcrMatch {
@@ -131,7 +165,13 @@ export interface AppSettings {
   quickFolders: QuickFolder[];
   includeSubfolders: boolean;
   includePackages: boolean;
+  includeDocs: boolean;
   enableOcr: boolean;
+  minimizeToTray: boolean;
+  autostart: boolean;
+  watchdogGb: number;
+  scanProfiles: ScanProfile[];
+  activeProfileId: string | null;
   sortKey: SortKey;
   language: Lang;
   theme: ThemeMode;
@@ -177,7 +217,7 @@ export type UndoAction =
 export interface SessionLogEntry {
   id: string;
   timestampMs: number;
-  kind: "trash" | "move" | "rename" | "edit" | "whitelist" | "empty_folders";
+  kind: "trash" | "move" | "rename" | "edit" | "whitelist" | "empty_folders" | "folder_trash";
   summary: string;
 }
 

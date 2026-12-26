@@ -3,12 +3,15 @@ import {
   autoOrganize,
   batchRenameFiles,
   checkForUpdates,
+  copyImageClipboard,
   cropImageArea,
   detectDocumentsOcr,
   generateThumbnails,
   getAppVersion,
+  getAutostartEnabled,
   getDefaultFolders,
   listenScanProgress,
+  listenTrayQuickScan,
   loadAppSettings,
   moveFilesToTarget,
   openInExplorer,
@@ -22,6 +25,7 @@ import {
   scanEmptyFolders,
   scanMediaFolders,
   sendToTrash,
+  setAutostartEnabled,
   stripExifImage,
   undoMovedFiles,
 } from "./api/tauri";
@@ -30,16 +34,19 @@ import { AutoOrganizeModal } from "./components/AutoOrganizeModal";
 import { BatchRenameModal } from "./components/BatchRenameModal";
 import { EmptyFoldersModal } from "./components/EmptyFoldersModal";
 import { FocusTriageModal } from "./components/FocusTriageModal";
+import { HeavyFoldersModal } from "./components/HeavyFoldersModal";
 import { MediaGrid, type SmartRuleKey } from "./components/MediaGrid";
 import { PreviewPane } from "./components/PreviewPane";
 import { QuickFoldersModal } from "./components/QuickFoldersModal";
 import { SessionLogModal } from "./components/SessionLogModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
+import { UI_TEXT } from "./i18n";
 import type {
   AppSettings,
   CategoryKey,
   FolderOption,
+  FolderSummary,
   MediaItem,
   QuickFolder,
   RenameEntry,
@@ -65,6 +72,8 @@ function computeStats(items: MediaItem[], durationMs: number): ScanStats {
     memesWebBytes: 0,
     installersCount: 0,
     installersBytes: 0,
+    docsFilesCount: 0,
+    docsFilesBytes: 0,
     brokenTempCount: 0,
     brokenTempBytes: 0,
     otherMediaCount: 0,
@@ -88,6 +97,9 @@ function computeStats(items: MediaItem[], durationMs: number): ScanStats {
     } else if (item.category === "installers") {
       stats.installersCount += 1;
       stats.installersBytes += item.sizeBytes;
+    } else if (item.category === "docs_files") {
+      stats.docsFilesCount += 1;
+      stats.docsFilesBytes += item.sizeBytes;
     } else if (item.category === "broken_temp") {
       stats.brokenTempCount += 1;
       stats.brokenTempBytes += item.sizeBytes;
@@ -111,7 +123,13 @@ const INITIAL_SETTINGS: AppSettings = {
   quickFolders: [],
   includeSubfolders: true,
   includePackages: true,
+  includeDocs: true,
   enableOcr: true,
+  minimizeToTray: true,
+  autostart: false,
+  watchdogGb: 2,
+  scanProfiles: [],
+  activeProfileId: null,
   sortKey: "newest",
   language: "ru",
   theme: "dark",
@@ -130,6 +148,8 @@ export function App() {
   const scanGenRef = useRef(0);
 
   const [allItems, setAllItems] = useState<MediaItem[]>([]);
+  const [heavyFolders, setHeavyFolders] = useState<FolderSummary[]>([]);
+  const [folderFilter, setFolderFilter] = useState<string | null>(null);
   const [thumbMap, setThumbMap] = useState<Record<string, string>>({});
   const [scanDurationMs, setScanDurationMs] = useState(0);
   const [activeCategory, setActiveCategory] = useState<CategoryKey>("all");
@@ -151,12 +171,13 @@ export function App() {
   const [batchRenameOpen, setBatchRenameOpen] = useState(false);
   const [autoOrganizeOpen, setAutoOrganizeOpen] = useState(false);
   const [emptyFoldersOpen, setEmptyFoldersOpen] = useState(false);
+  const [heavyFoldersOpen, setHeavyFoldersOpen] = useState(false);
   const [emptyFoldersList, setEmptyFoldersList] = useState<string[]>([]);
   const [emptyFoldersLoading, setEmptyFoldersLoading] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
 
-  const [appVersion, setAppVersion] = useState("0.6.0");
+  const [appVersion, setAppVersion] = useState("0.7.0");
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -164,6 +185,11 @@ export function App() {
 
   const lang = settings.language;
   const isEn = lang === "en";
+  const t = UI_TEXT[lang];
+  const latestSettingsRef = useRef(settings);
+  useEffect(() => {
+    latestSettingsRef.current = settings;
+  }, [settings]);
 
   const appendLog = useCallback(
     (kind: SessionLogEntry["kind"], summary: string) => {
@@ -204,16 +230,6 @@ export function App() {
     void saveAppSettings(settings);
   }, [settings, settingsLoaded]);
 
-  useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    listenScanProgress((p) => setScanProgress(p)).then((fn) => {
-      unlisten = fn;
-    });
-    return () => {
-      if (unlisten) unlisten();
-    };
-  }, []);
-
   const runScanWithSettings = useCallback(
     async (cfg: AppSettings) => {
       if (cfg.selectedFolders.length === 0) return;
@@ -227,20 +243,33 @@ export function App() {
           cfg.selectedFolders,
           cfg.includeSubfolders,
           cfg.includePackages,
+          cfg.includeDocs,
           cfg.excludedFolders,
           cfg.whitelistedPaths
         );
         if (scanGenRef.current !== myGen) return;
 
         setAllItems(res.items);
+        setHeavyFolders(res.heavyFolders ?? []);
+        setFolderFilter(null);
         setScanDurationMs(res.stats.scanDurationMs);
         setCheckedIds(new Set());
         setActiveId(res.items[0]?.id ?? null);
-        showToast(
-          cfg.language === "en"
-            ? `Found ${res.items.length} files (${formatBytes(res.stats.totalBytes, "en")})`
-            : `Найдено ${res.items.length} файл. (${formatBytes(res.stats.totalBytes, "ru")})`
-        );
+
+        const thresholdBytes = cfg.watchdogGb > 0 ? cfg.watchdogGb * 1024 * 1024 * 1024 : 0;
+        if (thresholdBytes > 0 && res.stats.totalBytes >= thresholdBytes) {
+          const warnMsg = `${UI_TEXT[cfg.language].watchdogAlertMsg}: ${formatBytes(res.stats.totalBytes, cfg.language)} (≥ ${cfg.watchdogGb} GB)`;
+          showToast(warnMsg);
+          if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+            new Notification("ClutterCut", { body: warnMsg });
+          }
+        } else {
+          showToast(
+            cfg.language === "en"
+              ? `Found ${res.items.length} files (${formatBytes(res.stats.totalBytes, "en")})`
+              : `Найдено ${res.items.length} файл. (${formatBytes(res.stats.totalBytes, "ru")})`
+          );
+        }
 
         const thumbTargets = res.items
           .filter(
@@ -329,6 +358,23 @@ export function App() {
     [showToast]
   );
 
+  useEffect(() => {
+    let unlistenScan: (() => void) | null = null;
+    let unlistenTray: (() => void) | null = null;
+    listenScanProgress((p) => setScanProgress(p)).then((fn) => {
+      unlistenScan = fn;
+    });
+    listenTrayQuickScan(() => {
+      void runScanWithSettings(latestSettingsRef.current);
+    }).then((fn) => {
+      unlistenTray = fn;
+    });
+    return () => {
+      if (unlistenScan) unlistenScan();
+      if (unlistenTray) unlistenTray();
+    };
+  }, [runScanWithSettings]);
+
   const handleCheckUpdates = useCallback(async (silent = false) => {
     if (!silent) {
       setUpdateStatus("checking");
@@ -367,8 +413,8 @@ export function App() {
         // silent background check
       });
 
-    Promise.all([getDefaultFolders(), loadAppSettings()]).then(
-      ([defaultList, saved]) => {
+    Promise.all([getDefaultFolders(), loadAppSettings(), getAutostartEnabled()]).then(
+      ([defaultList, saved, autostartActive]) => {
         if (cancelled) return;
 
         const customFolders: FolderOption[] = saved.customFolders
@@ -395,6 +441,7 @@ export function App() {
 
         const mergedSettings: AppSettings = {
           ...saved,
+          autostart: autostartActive || saved.autostart,
           selectedFolders: initialSelected,
         };
         setSettings(mergedSettings);
@@ -459,7 +506,18 @@ export function App() {
 
   const categoryItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const fLower = folderFilter?.toLowerCase() ?? null;
     const list = allItems.filter((item) => {
+      if (fLower) {
+        const idxSlash = Math.max(
+          item.path.lastIndexOf("\\"),
+          item.path.lastIndexOf("/")
+        );
+        const parent = idxSlash > 0 ? item.path.slice(0, idxSlash).toLowerCase() : "";
+        if (parent !== fLower && !item.path.toLowerCase().startsWith(`${fLower}\\`)) {
+          return false;
+        }
+      }
       if (activeCategory === "screenshots" && item.category !== "screenshots")
         return false;
       if (activeCategory === "short_videos" && item.category !== "short_videos")
@@ -467,6 +525,8 @@ export function App() {
       if (activeCategory === "memes_web" && item.category !== "memes_web")
         return false;
       if (activeCategory === "installers" && item.category !== "installers")
+        return false;
+      if (activeCategory === "docs_files" && item.category !== "docs_files")
         return false;
       if (activeCategory === "broken_temp" && item.category !== "broken_temp")
         return false;
@@ -505,7 +565,7 @@ export function App() {
       return a.name.localeCompare(b.name, lang);
     });
     return sorted;
-  }, [allItems, activeCategory, searchQuery, settings.sortKey, lang]);
+  }, [allItems, activeCategory, folderFilter, searchQuery, settings.sortKey, lang]);
 
   const availableExts = useMemo(() => {
     const map = new Map<string, { ext: string; count: number; bytes: number }>();
@@ -1190,6 +1250,149 @@ export function App() {
     }
   }, [emptyFoldersList, showToast, appendLog, isEn]);
 
+  const handleCopyImage = useCallback(
+    async (item: MediaItem) => {
+      try {
+        await copyImageClipboard(item.path);
+        showToast(t.imageCopied);
+      } catch (err) {
+        showToast(String(err));
+      }
+    },
+    [showToast, t.imageCopied]
+  );
+
+  const handleApplyProfile = useCallback(
+    (profileId: string) => {
+      if (profileId === "custom") {
+        setSettings((prev) => ({ ...prev, activeProfileId: null }));
+        return;
+      }
+
+      let nextSettings: AppSettings | null = null;
+      if (profileId === "preset-downloads") {
+        const dl = folders.filter((f) => f.id === "downloads" || f.id === "telegram").map((f) => f.path);
+        const sel = dl.length > 0 ? dl : folders.slice(0, 1).map((f) => f.path);
+        nextSettings = {
+          ...settings,
+          activeProfileId: profileId,
+          selectedFolders: sel,
+          includePackages: true,
+          includeDocs: true,
+        };
+      } else if (profileId === "preset-media") {
+        const mediaPaths = folders
+          .filter((f) => !["downloads", "telegram"].includes(f.id))
+          .map((f) => f.path);
+        const sel = mediaPaths.length > 0 ? mediaPaths : folders.map((f) => f.path);
+        nextSettings = {
+          ...settings,
+          activeProfileId: profileId,
+          selectedFolders: sel,
+          includePackages: false,
+          includeDocs: false,
+        };
+      } else if (profileId === "preset-full") {
+        nextSettings = {
+          ...settings,
+          activeProfileId: profileId,
+          selectedFolders: folders.map((f) => f.path),
+          includeSubfolders: true,
+          includePackages: true,
+          includeDocs: true,
+        };
+      } else {
+        const prof = settings.scanProfiles.find((p) => p.id === profileId);
+        if (prof) {
+          nextSettings = {
+            ...settings,
+            activeProfileId: prof.id,
+            selectedFolders: prof.folders,
+            includeSubfolders: prof.includeSubfolders,
+            includePackages: prof.includePackages,
+            includeDocs: prof.includeDocs,
+          };
+        }
+      }
+
+      if (nextSettings) {
+        setSettings(nextSettings);
+        void runScanWithSettings(nextSettings);
+      }
+    },
+    [folders, settings, runScanWithSettings]
+  );
+
+  const handleSaveProfile = useCallback(
+    (name: string) => {
+      const id = `prof-${Date.now()}`;
+      setSettings((prev) => ({
+        ...prev,
+        activeProfileId: id,
+        scanProfiles: [
+          ...prev.scanProfiles,
+          {
+            id,
+            name,
+            folders: prev.selectedFolders,
+            includeSubfolders: prev.includeSubfolders,
+            includePackages: prev.includePackages,
+            includeDocs: prev.includeDocs,
+          },
+        ],
+      }));
+      showToast(isEn ? `Profile saved: ${name}` : `Профиль сохранён: ${name}`);
+    },
+    [isEn, showToast]
+  );
+
+  const handleDeleteProfile = useCallback(
+    (profileId: string) => {
+      setSettings((prev) => ({
+        ...prev,
+        activeProfileId:
+          prev.activeProfileId === profileId ? null : prev.activeProfileId,
+        scanProfiles: prev.scanProfiles.filter((p) => p.id !== profileId),
+      }));
+    },
+    []
+  );
+
+  const handleTrashHeavyFolder = useCallback(
+    async (folder: FolderSummary) => {
+      const folderLower = folder.path.toLowerCase();
+      if (
+        allItems.some(
+          (i) => i.isRunningApp && i.path.toLowerCase().startsWith(folderLower)
+        )
+      ) {
+        showToast(t.cannotDeleteRunning);
+        return;
+      }
+      try {
+        const res = await sendToTrash([folder.path]);
+        if (res.trashedPaths.length > 0) {
+          setHeavyFolders((prev) => prev.filter((f) => f.path !== folder.path));
+          setAllItems((prev) =>
+            prev.filter((i) => !i.path.toLowerCase().startsWith(`${folderLower}\\`))
+          );
+          if (folderFilter?.toLowerCase() === folderLower) {
+            setFolderFilter(null);
+          }
+          setFreedSessionBytes((prev) => prev + folder.totalBytes);
+          const msg = isEn
+            ? `Folder trashed: ${folder.name} (${formatBytes(folder.totalBytes, "en")})`
+            : `Папка в корзине: ${folder.name} (${formatBytes(folder.totalBytes, "ru")})`;
+          showToast(msg);
+          appendLog("folder_trash", msg);
+        }
+      } catch (err) {
+        showToast(String(err));
+      }
+    },
+    [allItems, folderFilter, showToast, appendLog, isEn, t.cannotDeleteRunning]
+  );
+
   const handleKeepAndNext = useCallback(() => {
     if (filteredItems.length === 0) return;
     const nextIdx =
@@ -1227,6 +1430,7 @@ export function App() {
       batchRenameOpen ||
       autoOrganizeOpen ||
       emptyFoldersOpen ||
+      heavyFoldersOpen ||
       logOpen
     ) {
       return;
@@ -1239,6 +1443,14 @@ export function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         void handleUndo();
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === "c" &&
+        activeItem?.mediaKind === "image" &&
+        !(window.getSelection()?.toString() ?? "")
+      ) {
+        e.preventDefault();
+        void handleCopyImage(activeItem);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
         e.preventDefault();
         setCheckedIds((prev) => {
@@ -1297,12 +1509,14 @@ export function App() {
     batchRenameOpen,
     autoOrganizeOpen,
     emptyFoldersOpen,
+    heavyFoldersOpen,
     logOpen,
     filteredItems,
     activeIndex,
     activeItem,
     checkedIds,
     settings.quickFolders,
+    handleCopyImage,
     handleKeepAndNext,
     handleMoveToQuickFolder,
     handleToggleCheck,
@@ -1340,6 +1554,11 @@ export function App() {
         onToggleSubfolders={(val) =>
           setSettings((prev) => ({ ...prev, includeSubfolders: val }))
         }
+        scanProfiles={settings.scanProfiles}
+        activeProfileId={settings.activeProfileId}
+        onApplyProfile={handleApplyProfile}
+        onSaveProfile={handleSaveProfile}
+        onDeleteProfile={handleDeleteProfile}
         onScan={() => void runScanWithSettings(settings)}
         isScanning={isScanning}
         scanProgress={scanProgress}
@@ -1357,6 +1576,7 @@ export function App() {
         oldBytes={oldBytes}
         largeCount={largeCount}
         largeBytes={largeBytes}
+        heavyFoldersCount={heavyFolders.length}
         checkedCount={checkedIds.size}
         checkedBytes={checkedBytes}
         freedSessionBytes={freedSessionBytes}
@@ -1367,6 +1587,7 @@ export function App() {
         }
         logCount={sessionLog.length}
         onOpenEmptyFolders={() => void runEmptyFoldersScan()}
+        onOpenHeavyFolders={() => setHeavyFoldersOpen(true)}
         onOpenLog={() => setLogOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenAbout={() => {
@@ -1419,6 +1640,8 @@ export function App() {
         extFilter={extFilter}
         onExtFilterChange={setExtFilter}
         availableExts={availableExts}
+        folderFilter={folderFilter}
+        onClearFolderFilter={() => setFolderFilter(null)}
         onApplySmartRule={handleApplySmartRule}
         onOpenBatchRename={() => {
           if (checkedItemsList.length > 0) setBatchRenameOpen(true);
@@ -1455,6 +1678,7 @@ export function App() {
         onRotateImage={(it, cw) => void handleRotateImage(it, cw)}
         onCropImage={(it, x, y, w, h) => void handleCropImage(it, x, y, w, h)}
         onStripExif={(it, comp) => void handleStripExif(it, comp)}
+        onCopyImage={(it) => void handleCopyImage(it)}
         onMoveToQuickFolder={handleMoveToQuickFolder}
         onOpenQuickFoldersConfig={() => setQuickFoldersOpen(true)}
         onTrashSingleOrChecked={() => {
@@ -1498,6 +1722,7 @@ export function App() {
           onRenameCurrent={(item, newName) =>
             void handleRenameSingle(item, newName)
           }
+          onCopyImage={(item) => void handleCopyImage(item)}
           onOpenDefault={(p) => void openWithDefaultApp(p)}
           onUndo={() => void handleUndo()}
         />
@@ -1540,6 +1765,21 @@ export function App() {
           onRescan={() => void runEmptyFoldersScan()}
           onTrashAll={() => void handleTrashEmptyFolders()}
           onClose={() => setEmptyFoldersOpen(false)}
+        />
+      )}
+
+      {heavyFoldersOpen && (
+        <HeavyFoldersModal
+          lang={lang}
+          folders={heavyFolders}
+          onFilterFolder={(path) => {
+            setActiveCategory("all");
+            setExtFilter(null);
+            setFolderFilter(path);
+          }}
+          onRevealFolder={(path) => void openInExplorer(path)}
+          onTrashFolder={(folder) => void handleTrashHeavyFolder(folder)}
+          onClose={() => setHeavyFoldersOpen(false)}
         />
       )}
 
@@ -1590,9 +1830,33 @@ export function App() {
           onToggleIncludePackages={(val) =>
             setSettings((prev) => ({ ...prev, includePackages: val }))
           }
+          onToggleIncludeDocs={(val) =>
+            setSettings((prev) => ({ ...prev, includeDocs: val }))
+          }
           onToggleEnableOcr={(val) =>
             setSettings((prev) => ({ ...prev, enableOcr: val }))
           }
+          onToggleMinimizeToTray={(val) =>
+            setSettings((prev) => ({ ...prev, minimizeToTray: val }))
+          }
+          onToggleAutostart={async (val) => {
+            try {
+              await setAutostartEnabled(val);
+              setSettings((prev) => ({ ...prev, autostart: val }));
+            } catch (err) {
+              showToast(String(err));
+            }
+          }}
+          onChangeWatchdogGb={(gb) => {
+            if (
+              gb > 0 &&
+              typeof Notification !== "undefined" &&
+              Notification.permission === "default"
+            ) {
+              void Notification.requestPermission();
+            }
+            setSettings((prev) => ({ ...prev, watchdogGb: gb }));
+          }}
           onCacheCleared={(freed) => {
             setThumbMap({});
             showToast(

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
+  Copy,
   ExternalLink,
+  FileText,
   FileWarning,
   Film,
   FolderInput,
@@ -13,10 +15,12 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { toMediaUrl } from "../api/tauri";
+import { isTauriEnv, previewTextFile, toMediaUrl } from "../api/tauri";
 import { UI_TEXT, type Lang } from "../i18n";
 import type { MediaItem, QuickFolder } from "../types";
 import { formatBytes, formatDuration } from "../utils/format";
+
+const TEXT_EXTS = new Set(["txt", "log", "json", "csv", "md"]);
 
 interface FocusTriageModalProps {
   lang: Lang;
@@ -31,6 +35,7 @@ interface FocusTriageModalProps {
   onMoveToQuickFolder: (item: MediaItem, folder: QuickFolder) => void;
   onWhitelistCurrent: (item: MediaItem) => void;
   onRenameCurrent: (item: MediaItem, newName: string) => void;
+  onCopyImage: (item: MediaItem) => void;
   onOpenDefault: (path: string) => void;
   onUndo: () => void;
 }
@@ -48,6 +53,7 @@ export function FocusTriageModal({
   onMoveToQuickFolder,
   onWhitelistCurrent,
   onRenameCurrent,
+  onCopyImage,
   onOpenDefault,
   onUndo,
 }: FocusTriageModalProps) {
@@ -56,8 +62,23 @@ export function FocusTriageModal({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
   const [videoErrId, setVideoErrId] = useState<string | null>(null);
+  const [textCache, setTextCache] = useState<Record<string, string>>({});
   const inputRef = useRef<HTMLInputElement | null>(null);
   const editing = Boolean(item && editingId === item.id);
+
+  useEffect(() => {
+    if (!item || item.mediaKind !== "doc" || !TEXT_EXTS.has(item.ext)) return;
+    if (textCache[item.path] !== undefined) return;
+    let cancelled = false;
+    previewTextFile(item.path)
+      .then((txt) => {
+        if (!cancelled) setTextCache((prev) => ({ ...prev, [item.path]: txt }));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [item, textCache]);
 
   useEffect(() => {
     if (!editing || !inputRef.current) return;
@@ -88,6 +109,14 @@ export function FocusTriageModal({
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         onUndo();
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === "c" &&
+        item.mediaKind === "image" &&
+        !(window.getSelection()?.toString() ?? "")
+      ) {
+        e.preventDefault();
+        onCopyImage(item);
       } else if (e.key >= "1" && e.key <= "6") {
         const idx = Number(e.key) - 1;
         const qf = quickFolders[idx];
@@ -121,6 +150,7 @@ export function FocusTriageModal({
     onMoveCurrent,
     onMoveToQuickFolder,
     onWhitelistCurrent,
+    onCopyImage,
     onUndo,
   ]);
 
@@ -194,6 +224,12 @@ export function FocusTriageModal({
         </div>
 
         <div style={{ display: "flex", gap: 8 }}>
+          {item.mediaKind === "image" && (
+            <button className="btn" onClick={() => onCopyImage(item)}>
+              <Copy size={14} />
+              {t.copyImageBtn}
+            </button>
+          )}
           {undoCount > 0 && (
             <button className="btn" onClick={onUndo}>
               <Undo2 size={14} />
@@ -242,6 +278,31 @@ export function FocusTriageModal({
             </div>
             <div style={{ color: "#94a3b8", fontSize: 13 }}>{item.reason}</div>
           </div>
+        ) : item.mediaKind === "doc" ? (
+          item.ext === "pdf" && isTauriEnv() && !item.path.startsWith("data:") ? (
+            <iframe
+              key={item.path}
+              src={url}
+              title={item.name}
+              style={{ width: "85%", height: "100%", border: "none", borderRadius: 10, background: "#fff" }}
+            />
+          ) : TEXT_EXTS.has(item.ext) ? (
+            <div className="doc-text-wrap" style={{ width: "min(760px, 92%)", height: "90%" }}>
+              <div className="doc-text-header">
+                <span>{t.textPreviewTitle} · .{item.ext.toUpperCase()}</span>
+                <span>{formatBytes(item.sizeBytes, lang)}</span>
+              </div>
+              <pre className="doc-text-preview">{textCache[item.path] ?? "..."}</pre>
+            </div>
+          ) : (
+            <div className="package-preview">
+              <FileText size={72} color="#22d3ee" />
+              <div style={{ fontWeight: 700, fontSize: 20 }}>
+                {item.name} ({formatBytes(item.sizeBytes, lang)})
+              </div>
+              <div style={{ color: "#94a3b8", fontSize: 13 }}>{item.reason}</div>
+            </div>
+          )
         ) : (
           <div className="package-preview">
             <Package size={72} color="#f472b6" />

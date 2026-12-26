@@ -30,6 +30,12 @@ export function DiskBar({
       color: "#ec4899",
     },
     {
+      key: "docs_files",
+      label: getCategoryMeta("docs_files", lang).label,
+      bytes: stats.docsFilesBytes,
+      color: "#06b6d4",
+    },
+    {
       key: "short_videos",
       label: getCategoryMeta("short_videos", lang).label,
       bytes: stats.shortVideosBytes,

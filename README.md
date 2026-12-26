@@ -11,6 +11,9 @@ A fast, visual dual-pane desktop utility for decluttering and organizing your PC
 - **Broken & Temp Files + Empty Folders Cleanup:** Detects 0-byte files, incomplete downloads (`.crdownload`, `.part`, `.tmp`), and empty subfolders.
 - **Quick Target Buckets (`1`–`6` & Drag-and-Drop) + Batch Rename (`F2`) + Undo (`Ctrl+Z`):** Pin up to 6 folders, batch-rename with `{orig}`, `{date}`, `{n}`, auto-organize by month or category, and review all session actions in the Session Log.
 - **Range Selection (`Shift+Click` / `Ctrl+A`), Extension Chips & Version Cleanup:** Select ranges like Windows Explorer, filter by `.exe`/`.zip`/`.iso`/`.png` chips, inspect creation dates & full paths on hover, keep only the latest version of installers/archives in 1 click, and protect the currently running ClutterCut executable.
+- **Docs, Torrents & ZIP Inspector:** Dedicated category for `.pdf` (live inline preview), `.txt`/`.json`/`.csv`/`.log`/`.md` text viewer, `.torrent` & Office docs, plus non-destructive `.zip` entry inspection right inside the preview pane.
+- **Heavy Subfolders Breakdown & Visual Grouping:** See top disk-hogging subfolders (`Heavy folders`), filter or trash entire cluttered folders in 1 click, and browse duplicates/installer version series under clear visual group headers.
+- **System Tray, Autostart & Clutter Watchdog:** Minimize to Windows tray, optionally launch minimized at Windows startup, configure a clutter GB threshold alert, switch saved Scan Profiles, and copy images directly with `Ctrl+C`.
 - **Document Protection (Windows OCR) & In-App Self-Update:** Flags receipts/contracts via `Windows.Media.Ocr` with 1-click Docs folder routing, plus 1-click GitHub Releases updates.
 
 ## Keyboard Shortcuts
@@ -21,6 +24,7 @@ A fast, visual dual-pane desktop utility for decluttering and organizing your PC
 | `1` – `6` | Move selected (or current) file to Quick Folder 1–6 |
 | `F2` | Rename current file inline |
 | `Ctrl+Z` | Undo last move / auto-organize / rename |
+| `Ctrl+C` | Copy current image to Windows clipboard |
 | `Shift+Click` / `Ctrl+A` | Range select / select all visible items |
 | `X` | Toggle selection checkbox |
 | `Space` | Keep and jump to next item |

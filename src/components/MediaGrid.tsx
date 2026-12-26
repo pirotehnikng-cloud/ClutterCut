@@ -5,8 +5,10 @@ import {
   CheckSquare,
   ChevronDown,
   CopyCheck,
+  FileText,
   FileWarning,
   FolderTree,
+  Layers,
   LayoutGrid,
   List,
   Package,
@@ -18,6 +20,7 @@ import {
   Type,
   Undo2,
   Wand2,
+  X,
 } from "lucide-react";
 import { toMediaUrl } from "../api/tauri";
 import { UI_TEXT, type Lang } from "../i18n";
@@ -64,6 +67,8 @@ interface MediaGridProps {
   extFilter: string | null;
   onExtFilterChange: (ext: string | null) => void;
   availableExts: Array<{ ext: string; count: number; bytes: number }>;
+  folderFilter: string | null;
+  onClearFolderFilter: () => void;
   onApplySmartRule: (rule: SmartRuleKey) => void;
   onOpenBatchRename: () => void;
   onOpenAutoOrganize: () => void;
@@ -99,6 +104,8 @@ export function MediaGrid({
   extFilter,
   onExtFilterChange,
   availableExts,
+  folderFilter,
+  onClearFolderFilter,
   onApplySmartRule,
   onOpenBatchRename,
   onOpenAutoOrganize,
@@ -113,6 +120,20 @@ export function MediaGrid({
   const checkedVisibleCount = items.filter((i) => checkedIds.has(i.id)).length;
   const hasDuplicatesInView = items.some((i) => i.isDuplicate || i.isSimilar);
   const hasOldVersionsInView = items.some((i) => i.isOldVersion);
+  const hasAnyGroupsInView = useMemo(
+    () =>
+      items.some(
+        (i) => Boolean(i.duplicateGroup) || Boolean(i.versionGroup)
+      ),
+    [items]
+  );
+
+  const [groupToggleMap, setGroupToggleMap] = useState<Record<string, boolean>>({});
+  const defaultGroupOn =
+    activeCategory === "duplicates" ||
+    (activeCategory === "installers" && hasOldVersionsInView);
+  const isGrouped =
+    hasAnyGroupsInView && (groupToggleMap[activeCategory] ?? defaultGroupOn);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(680);
@@ -137,9 +158,9 @@ export function MediaGrid({
     return () => ro.disconnect();
   }, [items.length, viewMode]);
 
-  const { colCount, rowCount, rowHeight } = useMemo(() => {
+  const { colCount, rowHeight } = useMemo(() => {
     if (viewMode === "list") {
-      return { colCount: 1, rowCount: items.length, rowHeight: 58 };
+      return { colCount: 1, rowHeight: 58 };
     }
     const targetCardMin = cardSize === "s" ? 136 : cardSize === "l" ? 228 : 176;
     const innerWidth = Math.max(200, containerWidth - 32);
@@ -149,21 +170,124 @@ export function MediaGrid({
     const estimated = Math.round(thumbHeight + 54 + 12);
     return {
       colCount: cols,
-      rowCount: Math.ceil(items.length / cols),
       rowHeight: estimated,
     };
-  }, [viewMode, containerWidth, items.length, cardSize]);
+  }, [viewMode, containerWidth, cardSize]);
+
+  type RenderRow =
+    | {
+        kind: "header";
+        key: string;
+        title: string;
+        count: number;
+        bytes: number;
+        accent: "dup" | "sim" | "ver" | "other";
+      }
+    | { kind: "grid"; key: string; rowItems: MediaItem[] }
+    | { kind: "list"; key: string; item: MediaItem };
+
+  const renderRows: RenderRow[] = useMemo(() => {
+    const pushItemsAsRows = (rows: RenderRow[], list: MediaItem[], prefix: string) => {
+      if (viewMode === "list") {
+        for (const it of list) {
+          rows.push({ kind: "list", key: `${prefix}-l-${it.id}`, item: it });
+        }
+      } else {
+        for (let i = 0; i < list.length; i += colCount) {
+          const slice = list.slice(i, i + colCount);
+          rows.push({
+            kind: "grid",
+            key: `${prefix}-g-${slice[0]?.id ?? i}`,
+            rowItems: slice,
+          });
+        }
+      }
+    };
+
+    if (!isGrouped) {
+      const rows: RenderRow[] = [];
+      pushItemsAsRows(rows, items, "flat");
+      return rows;
+    }
+
+    const useDup = activeCategory === "duplicates" || (hasDuplicatesInView && activeCategory !== "installers");
+    const bucketMap = new Map<string, { title: string; accent: "dup" | "sim" | "ver" | "other"; items: MediaItem[] }>();
+    const ungrouped: MediaItem[] = [];
+
+    for (const item of items) {
+      const gKey = useDup ? item.duplicateGroup : item.versionGroup;
+      if (!gKey) {
+        ungrouped.push(item);
+        continue;
+      }
+      let bucket = bucketMap.get(gKey);
+      if (!bucket) {
+        if (useDup) {
+          const isSim = item.isSimilar && !item.isDuplicate;
+          bucket = {
+            title: `${isSim ? t.groupSimilar : t.groupExactCopies} · ${item.name}`,
+            accent: isSim ? "sim" : "dup",
+            items: [],
+          };
+        } else {
+          const readable = gKey.replace("<ver>", " * ");
+          bucket = {
+            title: `${t.groupVersionSeries}: ${readable}`,
+            accent: "ver",
+            items: [],
+          };
+        }
+        bucketMap.set(gKey, bucket);
+      }
+      bucket.items.push(item);
+    }
+
+    const rows: RenderRow[] = [];
+    for (const [gKey, bucket] of bucketMap.entries()) {
+      if (bucket.items.length < 2 && !useDup) {
+        ungrouped.push(...bucket.items);
+        continue;
+      }
+      const bytes = bucket.items.reduce((acc, x) => acc + x.sizeBytes, 0);
+      rows.push({
+        kind: "header",
+        key: `hdr-${gKey}`,
+        title: bucket.title,
+        count: bucket.items.length,
+        bytes,
+        accent: bucket.accent,
+      });
+      pushItemsAsRows(rows, bucket.items, `grp-${gKey}`);
+    }
+
+    if (ungrouped.length > 0) {
+      if (bucketMap.size > 0 && rows.length > 0) {
+        const bytes = ungrouped.reduce((acc, x) => acc + x.sizeBytes, 0);
+        rows.push({
+          kind: "header",
+          key: "hdr-ungrouped",
+          title: lang === "en" ? "Other files" : "Прочие файлы",
+          count: ungrouped.length,
+          bytes,
+          accent: "other",
+        });
+      }
+      pushItemsAsRows(rows, ungrouped, "ungrp");
+    }
+
+    return rows;
+  }, [items, isGrouped, activeCategory, hasDuplicatesInView, viewMode, colCount, t, lang]);
 
   const rowVirtualizer = useVirtualizer({
-    count: rowCount,
+    count: renderRows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => rowHeight,
+    estimateSize: (idx) => (renderRows[idx]?.kind === "header" ? 36 : rowHeight),
     overscan: 4,
   });
 
   useEffect(() => {
     rowVirtualizer.measure();
-  }, [rowHeight, rowVirtualizer]);
+  }, [rowHeight, renderRows, rowVirtualizer]);
 
   const handleDragStart = (e: DragEvent, item: MediaItem) => {
     setHoveredTip(null);
@@ -260,28 +384,44 @@ export function MediaGrid({
         onSelectCategory={onSelectCategory}
       />
 
-      {availableExts.length >= 2 && (
+      {(availableExts.length >= 2 || folderFilter) && (
         <div className="ext-chips-bar">
-          <button
-            type="button"
-            className={`ext-chip ${extFilter === null ? "active" : ""}`}
-            onClick={() => onExtFilterChange(null)}
-          >
-            {t.allExtsChip}
-          </button>
-          {availableExts.map((e) => (
+          {folderFilter && (
             <button
-              key={e.ext}
               type="button"
-              className={`ext-chip ${extFilter === e.ext ? "active" : ""}`}
-              onClick={() =>
-                onExtFilterChange(extFilter === e.ext ? null : e.ext)
-              }
-              title={formatBytes(e.bytes, lang)}
+              className="ext-chip active"
+              onClick={onClearFolderFilter}
+              title={folderFilter}
+              style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
             >
-              .{e.ext.toUpperCase()} <span>({e.count})</span>
+              <span>📁 {folderFilter.split(/[\\/]/).filter(Boolean).pop() || folderFilter}</span>
+              <X size={11} />
             </button>
-          ))}
+          )}
+          {availableExts.length >= 2 && (
+            <>
+              <button
+                type="button"
+                className={`ext-chip ${extFilter === null ? "active" : ""}`}
+                onClick={() => onExtFilterChange(null)}
+              >
+                {t.allExtsChip}
+              </button>
+              {availableExts.map((e) => (
+                <button
+                  key={e.ext}
+                  type="button"
+                  className={`ext-chip ${extFilter === e.ext ? "active" : ""}`}
+                  onClick={() =>
+                    onExtFilterChange(extFilter === e.ext ? null : e.ext)
+                  }
+                  title={formatBytes(e.bytes, lang)}
+                >
+                  .{e.ext.toUpperCase()} <span>({e.count})</span>
+                </button>
+              ))}
+            </>
+          )}
         </div>
       )}
 
@@ -341,6 +481,22 @@ export function MediaGrid({
               </div>
             )}
           </div>
+
+          {hasAnyGroupsInView && (
+            <button
+              className={`btn ${isGrouped ? "btn-cyan" : ""}`}
+              style={{ padding: "4px 9px", fontSize: 11.5 }}
+              onClick={() =>
+                setGroupToggleMap((prev) => ({
+                  ...prev,
+                  [activeCategory]: !isGrouped,
+                }))
+              }
+            >
+              <Layers size={13} />
+              {t.toggleGroupView}
+            </button>
+          )}
 
           {hasOldVersionsInView && (
             <button
@@ -443,9 +599,36 @@ export function MediaGrid({
             }}
           >
             {rowVirtualizer.getVirtualItems().map((virtualRow) => {
-              if (viewMode === "grid") {
-                const startIdx = virtualRow.index * colCount;
-                const rowItems = items.slice(startIdx, startIdx + colCount);
+              const row = renderRows[virtualRow.index];
+              if (!row) return null;
+
+              if (row.kind === "header") {
+                return (
+                  <div
+                    key={virtualRow.key}
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      width: "100%",
+                      transform: `translateY(${virtualRow.start}px)`,
+                      paddingBottom: 6,
+                    }}
+                  >
+                    <div className={`group-header-bar group-${row.accent}`}>
+                      <span className="group-header-title" title={row.title}>
+                        {row.title}
+                      </span>
+                      <span className="group-header-meta">
+                        {row.count} {t.filesUnit} · {formatBytes(row.bytes, lang)}
+                      </span>
+                    </div>
+                  </div>
+                );
+              }
+
+              if (row.kind === "grid") {
+                const rowItems = row.rowItems;
                 return (
                   <div
                     key={virtualRow.key}
@@ -540,6 +723,13 @@ export function MediaGrid({
                                   .{item.ext.toUpperCase()}
                                 </span>
                               </div>
+                            ) : item.mediaKind === "doc" ? (
+                              <div className="doc-thumb-placeholder">
+                                <FileText size={28} />
+                                <span style={{ fontSize: 11, color: "#67e8f9" }}>
+                                  .{item.ext.toUpperCase()}
+                                </span>
+                              </div>
                             ) : (
                               <div className="package-thumb-placeholder">
                                 <Package size={28} />
@@ -573,8 +763,7 @@ export function MediaGrid({
                 );
               }
 
-              const item = items[virtualRow.index];
-              if (!item) return null;
+              const item = row.item;
               const isActive = item.id === activeId;
               const isChecked = checkedIds.has(item.id);
               return (
@@ -639,6 +828,8 @@ export function MediaGrid({
                         />
                       ) : item.mediaKind === "broken" ? (
                         <FileWarning size={18} color="#f87171" />
+                      ) : item.mediaKind === "doc" ? (
+                        <FileText size={18} color="#22d3ee" />
                       ) : (
                         <Package size={18} color="#f472b6" />
                       )}

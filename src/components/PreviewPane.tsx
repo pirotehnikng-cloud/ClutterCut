@@ -13,8 +13,11 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns2,
+  Copy,
   Crop,
   ExternalLink,
+  FileArchive,
+  FileText,
   FileWarning,
   Film,
   FolderInput,
@@ -34,10 +37,17 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { toMediaUrl } from "../api/tauri";
+import {
+  inspectZipArchive,
+  isTauriEnv,
+  previewTextFile,
+  toMediaUrl,
+} from "../api/tauri";
 import { UI_TEXT, type Lang } from "../i18n";
-import type { MediaItem, QuickFolder } from "../types";
+import type { MediaItem, QuickFolder, ZipPreviewResult } from "../types";
 import { formatBytes, formatDate, formatDuration } from "../utils/format";
+
+const TEXT_PREVIEW_EXTS = new Set(["txt", "log", "json", "csv", "md"]);
 
 interface PreviewPaneProps {
   lang: Lang;
@@ -58,6 +68,7 @@ interface PreviewPaneProps {
     height: number
   ) => void;
   onStripExif: (item: MediaItem, compressWeb: boolean) => void;
+  onCopyImage: (item: MediaItem) => void;
   onMoveToQuickFolder: (paths: string[], folder: QuickFolder) => void;
   onOpenQuickFoldersConfig: () => void;
   onTrashSingleOrChecked: () => void;
@@ -89,6 +100,7 @@ export function PreviewPane({
   onRotateImage,
   onCropImage,
   onStripExif,
+  onCopyImage,
   onMoveToQuickFolder,
   onOpenQuickFoldersConfig,
   onTrashSingleOrChecked,
@@ -111,6 +123,45 @@ export function PreviewPane({
   });
   const [dragOverSlotId, setDragOverSlotId] = useState<string | null>(null);
   const [videoErrorForId, setVideoErrorForId] = useState<string | null>(null);
+  const [zipCache, setZipCache] = useState<Record<string, ZipPreviewResult | string>>({});
+  const [textCache, setTextCache] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!item) return;
+    let cancelled = false;
+    if (item.mediaKind === "package" && item.ext === "zip" && !zipCache[item.path]) {
+      inspectZipArchive(item.path)
+        .then((res) => {
+          if (!cancelled) {
+            setZipCache((prev) => ({ ...prev, [item.path]: res }));
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setZipCache((prev) => ({ ...prev, [item.path]: String(err) }));
+          }
+        });
+    } else if (
+      item.mediaKind === "doc" &&
+      TEXT_PREVIEW_EXTS.has(item.ext) &&
+      textCache[item.path] === undefined
+    ) {
+      previewTextFile(item.path)
+        .then((txt) => {
+          if (!cancelled) {
+            setTextCache((prev) => ({ ...prev, [item.path]: txt }));
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setTextCache((prev) => ({ ...prev, [item.path]: String(err) }));
+          }
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [item, zipCache, textCache]);
 
   const [zoomState, setZoomState] = useState<{
     forId: string;
@@ -409,6 +460,14 @@ export function PreviewPane({
               <button
                 className="btn"
                 style={{ padding: "5px 7px" }}
+                onClick={() => onCopyImage(item)}
+                title={t.copyImageBtn}
+              >
+                <Copy size={14} />
+              </button>
+              <button
+                className="btn"
+                style={{ padding: "5px 7px" }}
                 onClick={() => updateZoom(zoom.scale > 1 ? 1 : 2)}
               >
                 {zoom.scale > 1 ? <ZoomOut size={14} /> : <ZoomIn size={14} />}
@@ -642,6 +701,108 @@ export function PreviewPane({
               <div style={{ fontSize: 12, color: "var(--text-muted)", textAlign: "center", maxWidth: 260 }}>
                 {item.reason}
               </div>
+            </div>
+          ) : item.mediaKind === "doc" ? (
+            item.ext === "pdf" && isTauriEnv() && !item.path.startsWith("data:") ? (
+              <iframe
+                key={item.path}
+                src={mediaUrl}
+                title={item.name}
+                className="doc-pdf-frame"
+              />
+            ) : TEXT_PREVIEW_EXTS.has(item.ext) ? (
+              <div className="doc-text-wrap">
+                <div className="doc-text-header">
+                  <span>{t.textPreviewTitle} · .{item.ext.toUpperCase()}</span>
+                  <span>{formatBytes(item.sizeBytes, lang)}</span>
+                </div>
+                <pre className="doc-text-preview">
+                  {textCache[item.path] ?? "..."}
+                </pre>
+              </div>
+            ) : (
+              <div className="package-preview">
+                <FileText size={56} color="#22d3ee" />
+                <div style={{ fontWeight: 700, fontSize: 16 }}>
+                  .{item.ext.toUpperCase()} · {formatBytes(item.sizeBytes, lang)}
+                </div>
+                <div
+                  style={{
+                    maxWidth: 270,
+                    fontSize: 12,
+                    color: "var(--text-muted)",
+                    textAlign: "center",
+                    lineHeight: 1.45,
+                  }}
+                >
+                  {item.ext === "torrent" ? t.torrentHint : t.officeDocHint}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-cyan"
+                  onClick={() => onOpenDefault(item.path)}
+                >
+                  <ExternalLink size={14} />
+                  {t.openBtn}
+                </button>
+              </div>
+            )
+          ) : item.ext === "zip" ? (
+            <div className="zip-preview-wrap">
+              <div className="zip-preview-header">
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <FileArchive size={20} color="#f472b6" />
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 13 }}>{t.zipContentsTitle}</div>
+                    {typeof zipCache[item.path] === "object" && (
+                      <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                        {(zipCache[item.path] as ZipPreviewResult).totalEntries} {t.filesUnit} ·{" "}
+                        {formatBytes(
+                          (zipCache[item.path] as ZipPreviewResult).totalUncompressed,
+                          lang
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                  {formatBytes(item.sizeBytes, lang)}
+                </span>
+              </div>
+
+              {typeof zipCache[item.path] === "string" ? (
+                <div style={{ padding: 14, fontSize: 12, color: "var(--text-muted)" }}>
+                  {zipCache[item.path] as string}
+                </div>
+              ) : !zipCache[item.path] ? (
+                <div style={{ padding: 14, fontSize: 12, color: "var(--text-muted)" }}>...</div>
+              ) : (zipCache[item.path] as ZipPreviewResult).entries.length === 0 ? (
+                <div style={{ padding: 14, fontSize: 12, color: "var(--text-muted)" }}>
+                  {t.zipEmpty}
+                </div>
+              ) : (
+                <div className="zip-entries-list">
+                  {(zipCache[item.path] as ZipPreviewResult).entries.map((entry, idx) => (
+                    <div key={`${entry.name}-${idx}`} className="zip-entry-row">
+                      <span className="settings-path" title={entry.name}>
+                        {entry.name}
+                      </span>
+                      <span style={{ fontSize: 11, color: "var(--text-dim)", flexShrink: 0 }}>
+                        {entry.isDir ? "DIR" : formatBytes(entry.uncompressedBytes, lang)}
+                      </span>
+                    </div>
+                  ))}
+                  {(zipCache[item.path] as ZipPreviewResult).totalEntries >
+                    (zipCache[item.path] as ZipPreviewResult).entries.length && (
+                    <div style={{ padding: "6px 8px", fontSize: 11, color: "var(--text-dim)" }}>
+                      {t.zipMoreEntries}{" "}
+                      {(zipCache[item.path] as ZipPreviewResult).totalEntries -
+                        (zipCache[item.path] as ZipPreviewResult).entries.length}
+                      ...
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             <div className="package-preview">

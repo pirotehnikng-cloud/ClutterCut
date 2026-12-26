@@ -21,7 +21,11 @@ interface SettingsModalProps {
   onRemoveWhitelistPath: (path: string) => void;
   onClearWhitelist: () => void;
   onToggleIncludePackages: (val: boolean) => void;
+  onToggleIncludeDocs: (val: boolean) => void;
   onToggleEnableOcr: (val: boolean) => void;
+  onToggleMinimizeToTray: (val: boolean) => void;
+  onToggleAutostart: (val: boolean) => void;
+  onChangeWatchdogGb: (gb: number) => void;
   onCacheCleared: (freedBytes: number) => void;
   onClose: () => void;
 }
@@ -35,7 +39,11 @@ export function SettingsModal({
   onRemoveWhitelistPath,
   onClearWhitelist,
   onToggleIncludePackages,
+  onToggleIncludeDocs,
   onToggleEnableOcr,
+  onToggleMinimizeToTray,
+  onToggleAutostart,
+  onChangeWatchdogGb,
   onCacheCleared,
   onClose,
 }: SettingsModalProps) {
@@ -157,6 +165,22 @@ export function SettingsModal({
           <label className="settings-toggle">
             <div>
               <div style={{ fontWeight: 600, fontSize: 12.5 }}>
+                {t.includeDocsTitle}
+              </div>
+              <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                {t.includeDocsHint}
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.includeDocs}
+              onChange={(e) => onToggleIncludeDocs(e.target.checked)}
+            />
+          </label>
+
+          <label className="settings-toggle">
+            <div>
+              <div style={{ fontWeight: 600, fontSize: 12.5 }}>
                 {t.ocrTitle}
               </div>
               <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
@@ -169,6 +193,60 @@ export function SettingsModal({
               onChange={(e) => onToggleEnableOcr(e.target.checked)}
             />
           </label>
+
+          <label className="settings-toggle">
+            <div>
+              <div style={{ fontWeight: 600, fontSize: 12.5 }}>
+                {t.minimizeToTrayTitle}
+              </div>
+              <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                {t.minimizeToTrayHint}
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.minimizeToTray}
+              onChange={(e) => onToggleMinimizeToTray(e.target.checked)}
+            />
+          </label>
+
+          <label className="settings-toggle">
+            <div>
+              <div style={{ fontWeight: 600, fontSize: 12.5 }}>
+                {t.autostartTitle}
+              </div>
+              <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                {t.autostartHint}
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.autostart}
+              onChange={(e) => onToggleAutostart(e.target.checked)}
+            />
+          </label>
+
+          <div className="settings-toggle">
+            <div>
+              <div style={{ fontWeight: 600, fontSize: 12.5 }}>
+                {t.watchdogTitle}
+              </div>
+              <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                {t.watchdogHint}
+              </div>
+            </div>
+            <select
+              className="select-input"
+              value={String(settings.watchdogGb)}
+              onChange={(e) => onChangeWatchdogGb(Number(e.target.value))}
+            >
+              <option value="0">{t.watchdogOff}</option>
+              <option value="1">≥ 1 GB</option>
+              <option value="2">≥ 2 GB</option>
+              <option value="5">≥ 5 GB</option>
+              <option value="10">≥ 10 GB</option>
+            </select>
+          </div>
 
           <div className="settings-toggle">
             <div>

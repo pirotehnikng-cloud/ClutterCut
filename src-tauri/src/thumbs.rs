@@ -387,6 +387,24 @@ pub fn clean_image_metadata(
     ))
 }
 
+pub fn copy_image_to_clipboard(path_str: &str) -> Result<(), String> {
+    let path = Path::new(path_str);
+    let img = image::open(path).map_err(|e| format!("Failed to open image: {e}"))?;
+    let rgba = img.to_rgba8();
+    let width = rgba.width() as usize;
+    let height = rgba.height() as usize;
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|e| format!("Failed to access clipboard: {e}"))?;
+    let image_data = arboard::ImageData {
+        width,
+        height,
+        bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+    };
+    clipboard
+        .set_image(image_data)
+        .map_err(|e| format!("Failed to copy image to clipboard: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -37,8 +37,8 @@ pub struct MediaItem {
     pub path: String,
     pub folder_name: String,
     pub ext: String,
-    pub media_kind: String, // "image" | "video" | "package" | "broken"
-    pub category: String,   // "screenshots" | "short_videos" | "memes_web" | "installers" | "broken_temp" | "other_media"
+    pub media_kind: String, // "image" | "video" | "package" | "doc" | "broken"
+    pub category: String,   // "screenshots" | "short_videos" | "memes_web" | "installers" | "docs_files" | "broken_temp" | "other_media"
     pub reason: String,
     pub size_bytes: u64,
     pub created_ms: u64,
@@ -56,6 +56,32 @@ pub struct MediaItem {
     pub is_running_app: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderSummary {
+    pub path: String,
+    pub name: String,
+    pub file_count: usize,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZipEntryInfo {
+    pub name: String,
+    pub compressed_bytes: u64,
+    pub uncompressed_bytes: u64,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZipPreviewResult {
+    pub entries: Vec<ZipEntryInfo>,
+    pub total_entries: usize,
+    pub total_uncompressed: u64,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanStats {
@@ -69,6 +95,8 @@ pub struct ScanStats {
     pub memes_web_bytes: u64,
     pub installers_count: usize,
     pub installers_bytes: u64,
+    pub docs_files_count: usize,
+    pub docs_files_bytes: u64,
     pub broken_temp_count: usize,
     pub broken_temp_bytes: u64,
     pub other_media_count: usize,
@@ -84,6 +112,7 @@ pub struct ScanResult {
     pub items: Vec<MediaItem>,
     pub stats: ScanStats,
     pub scanned_folders: Vec<String>,
+    pub heavy_folders: Vec<FolderSummary>,
 }
 
 #[derive(Debug, Serialize)]
@@ -224,6 +253,13 @@ fn is_package_ext(ext: &str) -> bool {
     matches!(
         ext,
         "exe" | "msi" | "msix" | "zip" | "rar" | "7z" | "tar" | "gz" | "iso" | "cab"
+    )
+}
+
+fn is_doc_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "pdf" | "torrent" | "txt" | "log" | "json" | "csv" | "md" | "doc" | "docx" | "xls" | "xlsx"
     )
 }
 
@@ -429,6 +465,19 @@ fn classify_item(
         return ("installers", format!("Архив / образ (.{ext})"));
     }
 
+    if media_kind == "doc" {
+        if ext == "pdf" {
+            return ("docs_files", "PDF-документ".to_string());
+        }
+        if ext == "torrent" {
+            return ("docs_files", "Торрент-файл (.torrent)".to_string());
+        }
+        if matches!(ext, "doc" | "docx" | "xls" | "xlsx") {
+            return ("docs_files", format!("Офисный документ (.{ext})"));
+        }
+        return ("docs_files", format!("Текст / данные (.{ext})"));
+    }
+
     if media_kind == "video" {
         if let Some(dur) = duration_secs {
             if dur <= 65.0 {
@@ -566,6 +615,7 @@ pub fn scan_folders(
     paths: Vec<String>,
     include_subfolders: bool,
     include_packages: bool,
+    include_docs: bool,
     excluded_folders: Vec<String>,
     whitelisted_paths: Vec<String>,
 ) -> ScanResult {
@@ -648,7 +698,10 @@ pub fn scan_folders(
             let media_kind = if is_temp_or_partial_ext(&ext) {
                 "broken"
             } else if size_bytes == 0
-                && (is_image_ext(&ext) || is_video_ext(&ext) || (include_packages && is_package_ext(&ext)))
+                && (is_image_ext(&ext)
+                    || is_video_ext(&ext)
+                    || (include_packages && is_package_ext(&ext))
+                    || (include_docs && is_doc_ext(&ext)))
             {
                 "broken"
             } else if is_image_ext(&ext) {
@@ -657,6 +710,8 @@ pub fn scan_folders(
                 "video"
             } else if include_packages && is_package_ext(&ext) {
                 "package"
+            } else if include_docs && is_doc_ext(&ext) {
+                "doc"
             } else {
                 continue;
             };
@@ -952,6 +1007,8 @@ pub fn scan_folders(
         memes_web_bytes: 0,
         installers_count: 0,
         installers_bytes: 0,
+        docs_files_count: 0,
+        docs_files_bytes: 0,
         broken_temp_count: 0,
         broken_temp_bytes: 0,
         other_media_count: 0,
@@ -960,6 +1017,8 @@ pub fn scan_folders(
         duplicates_bytes: 0,
         scan_duration_ms: started.elapsed().map(|d| d.as_millis() as u64).unwrap_or(0),
     };
+
+    let mut folder_agg: HashMap<String, (String, String, usize, u64)> = HashMap::new();
 
     for item in &items {
         stats.total_bytes += item.size_bytes;
@@ -980,6 +1039,10 @@ pub fn scan_folders(
                 stats.installers_count += 1;
                 stats.installers_bytes += item.size_bytes;
             }
+            "docs_files" => {
+                stats.docs_files_count += 1;
+                stats.docs_files_bytes += item.size_bytes;
+            }
             "broken_temp" => {
                 stats.broken_temp_count += 1;
                 stats.broken_temp_bytes += item.size_bytes;
@@ -993,7 +1056,33 @@ pub fn scan_folders(
             stats.duplicates_count += 1;
             stats.duplicates_bytes += item.size_bytes;
         }
+        if let Some(parent) = Path::new(&item.path).parent() {
+            let parent_str = parent.to_string_lossy().to_string();
+            let parent_key = parent_str.to_lowercase();
+            let entry = folder_agg.entry(parent_key).or_insert_with(|| {
+                let name = parent
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&parent_str)
+                    .to_string();
+                (parent_str, name, 0, 0)
+            });
+            entry.2 += 1;
+            entry.3 += item.size_bytes;
+        }
     }
+
+    let mut heavy_folders: Vec<FolderSummary> = folder_agg
+        .into_values()
+        .map(|(path, name, file_count, total_bytes)| FolderSummary {
+            path,
+            name,
+            file_count,
+            total_bytes,
+        })
+        .collect();
+    heavy_folders.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
+    heavy_folders.truncate(60);
 
     emit_progress(app, "done", items.len(), items.len());
 
@@ -1001,7 +1090,59 @@ pub fn scan_folders(
         items,
         stats,
         scanned_folders,
+        heavy_folders,
     }
+}
+
+pub fn list_zip_contents(path_str: &str) -> Result<ZipPreviewResult, String> {
+    let file = File::open(path_str).map_err(|e| format!("Failed to open archive: {e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(BufReader::new(file)).map_err(|e| format!("Invalid ZIP archive: {e}"))?;
+    let total_entries = archive.len();
+    let mut entries = Vec::with_capacity(total_entries.min(200));
+    let mut total_uncompressed = 0u64;
+
+    for i in 0..total_entries {
+        if let Ok(entry) = archive.by_index(i) {
+            let size = entry.size();
+            total_uncompressed = total_uncompressed.saturating_add(size);
+            if entries.len() < 150 {
+                entries.push(ZipEntryInfo {
+                    name: entry.name().to_string(),
+                    compressed_bytes: entry.compressed_size(),
+                    uncompressed_bytes: size,
+                    is_dir: entry.is_dir(),
+                });
+            }
+        }
+    }
+
+    entries.sort_by(|a, b| {
+        a.is_dir
+            .cmp(&b.is_dir)
+            .then_with(|| b.uncompressed_bytes.cmp(&a.uncompressed_bytes))
+    });
+
+    Ok(ZipPreviewResult {
+        entries,
+        total_entries,
+        total_uncompressed,
+    })
+}
+
+pub fn read_text_preview(path_str: &str) -> Result<String, String> {
+    const MAX_BYTES: usize = 48 * 1024;
+    let file = File::open(path_str).map_err(|e| format!("Failed to read file: {e}"))?;
+    let total_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut buf = Vec::with_capacity(MAX_BYTES.min(total_len as usize));
+    file.take(MAX_BYTES as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed to read file contents: {e}"))?;
+    let mut text = String::from_utf8_lossy(&buf).to_string();
+    if total_len > MAX_BYTES as u64 {
+        text.push_str("\n\n... [Truncated at 48 KB]");
+    }
+    Ok(text)
 }
 
 pub fn trash_files(paths: Vec<String>) -> TrashResult {
@@ -1811,5 +1952,72 @@ mod tests {
 
         // Date-like tokens should not be treated as software versions
         assert!(extract_version_group("backup_2026.12.26_files", "zip").is_none());
+    }
+
+    #[test]
+    fn test_docs_and_zip_and_text_preview() {
+        let (cat_pdf, _) = classify_item(
+            "c:\\dl\\invoice.pdf",
+            "invoice.pdf",
+            "invoice",
+            "pdf",
+            "doc",
+            102_400,
+            None,
+            None,
+        );
+        assert_eq!(cat_pdf, "docs_files");
+
+        let (cat_torrent, _) = classify_item(
+            "c:\\dl\\linux.torrent",
+            "linux.torrent",
+            "linux",
+            "torrent",
+            "doc",
+            24_000,
+            None,
+            None,
+        );
+        assert_eq!(cat_torrent, "docs_files");
+
+        let base = std::env::temp_dir().join(format!("cluttercut_v07_test_{}", std::process::id()));
+        let sub = base.join("SubHeavy");
+        fs::create_dir_all(&sub).unwrap();
+
+        let txt_path = sub.join("notes.txt");
+        fs::write(&txt_path, "hello cluttercut v0.7").unwrap();
+        let preview = read_text_preview(&txt_path.to_string_lossy()).unwrap();
+        assert_eq!(preview, "hello cluttercut v0.7");
+
+        let zip_path = sub.join("archive.zip");
+        {
+            use std::io::Write;
+            let zf = File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(zf);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zw.start_file("readme.md", opts).unwrap();
+            zw.write_all(b"# Archive content").unwrap();
+            zw.finish().unwrap();
+        }
+
+        let zres = list_zip_contents(&zip_path.to_string_lossy()).unwrap();
+        assert_eq!(zres.total_entries, 1);
+        assert_eq!(zres.entries[0].name, "readme.md");
+
+        let scan = scan_folders(
+            None,
+            vec![base.to_string_lossy().to_string()],
+            true,
+            true,
+            true,
+            vec![],
+            vec![],
+        );
+        assert_eq!(scan.stats.docs_files_count, 1);
+        assert_eq!(scan.stats.installers_count, 1);
+        assert!(!scan.heavy_folders.is_empty());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

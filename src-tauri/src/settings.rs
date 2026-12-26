@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -9,6 +10,17 @@ pub struct QuickFolder {
     pub label: String,
     pub path: String,
     pub color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProfile {
+    pub id: String,
+    pub name: String,
+    pub folders: Vec<String>,
+    pub include_subfolders: bool,
+    pub include_packages: bool,
+    pub include_docs: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,7 +33,13 @@ pub struct AppSettings {
     pub quick_folders: Vec<QuickFolder>,
     pub include_subfolders: bool,
     pub include_packages: bool,
+    pub include_docs: bool,
     pub enable_ocr: bool,
+    pub minimize_to_tray: bool,
+    pub autostart: bool,
+    pub watchdog_gb: f64,
+    pub scan_profiles: Vec<ScanProfile>,
+    pub active_profile_id: Option<String>,
     pub sort_key: String,
     pub language: String,
     pub theme: String,
@@ -39,7 +57,13 @@ impl Default for AppSettings {
             quick_folders: Vec::new(),
             include_subfolders: true,
             include_packages: true,
+            include_docs: true,
             enable_ocr: true,
+            minimize_to_tray: true,
+            autostart: false,
+            watchdog_gb: 2.0,
+            scan_profiles: Vec::new(),
+            active_profile_id: None,
             sort_key: "newest".to_string(),
             language: "ru".to_string(),
             theme: "dark".to_string(),
@@ -133,4 +157,82 @@ pub fn create_folder_at(parent_dir: &str, folder_name: &str) -> Result<String, S
     };
     fs::create_dir_all(&full).map_err(|e| format!("Failed to create folder: {e}"))?;
     Ok(full.to_string_lossy().to_string())
+}
+
+pub fn get_windows_autostart() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(out) = Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "ClutterCut",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            return out.status.success();
+        }
+    }
+    false
+}
+
+pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("Failed to resolve executable path: {e}"))?;
+            let val = format!("\"{}\" --minimized", exe.display());
+            let out = Command::new("reg")
+                .args([
+                    "add",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    "ClutterCut",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &val,
+                    "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("Failed to execute reg add: {e}"))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr);
+                return Err(format!("Failed to enable autostart: {}", err.trim()));
+            }
+        } else {
+            let out = Command::new("reg")
+                .args([
+                    "delete",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    "ClutterCut",
+                    "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("Failed to execute reg delete: {e}"))?;
+            if !out.status.success() {
+                // Ignore "unable to find" when key isn't present
+                let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
+                if !stderr.contains("unable to find") && !stderr.contains("не удается найти") {
+                    return Err(format!("Failed to disable autostart: {}", stderr.trim()));
+                }
+            }
+        }
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
+        Ok(())
+    }
 }

@@ -6,15 +6,22 @@ mod thumbs;
 use ocr::OcrMatch;
 use scanner::{
     auto_organize_files, batch_rename_files, find_empty_folders, install_app_update,
-    move_files_detailed, move_files_to_folder, open_file_default, open_recycle_bin,
-    rename_single_file, restore_moved_files, reveal_in_explorer, scan_folders, trash_files,
-    AutoOrganizeInput, BatchRenameInput, BatchRenameResult, DetailedMoveResult, FolderOption,
-    MoveEntry, MoveResult, RenameEntry, ScanResult, TrashResult,
+    list_zip_contents, move_files_detailed, move_files_to_folder, open_file_default,
+    open_recycle_bin, read_text_preview, rename_single_file, restore_moved_files,
+    reveal_in_explorer, scan_folders, trash_files, AutoOrganizeInput, BatchRenameInput,
+    BatchRenameResult, DetailedMoveResult, FolderOption, MoveEntry, MoveResult, RenameEntry,
+    ScanResult, TrashResult, ZipPreviewResult,
 };
 use settings::{AppSettings, QuickFolder};
+use tauri::{
+    menu::{MenuBuilder, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Emitter, Manager, WindowEvent,
+};
 use thumbs::{
-    clean_image_metadata, clear_thumb_cache, crop_image, ensure_thumbnails, get_thumb_cache_stats,
-    rotate_image, ImageEditResult, ThumbCacheStats, ThumbResult,
+    clean_image_metadata, clear_thumb_cache, copy_image_to_clipboard, crop_image,
+    ensure_thumbnails, get_thumb_cache_stats, rotate_image, ImageEditResult, ThumbCacheStats,
+    ThumbResult,
 };
 
 #[tauri::command]
@@ -48,6 +55,7 @@ async fn scan_media_folders(
     paths: Vec<String>,
     include_subfolders: bool,
     include_packages: bool,
+    include_docs: bool,
     excluded_folders: Vec<String>,
     whitelisted_paths: Vec<String>,
 ) -> Result<ScanResult, String> {
@@ -57,12 +65,44 @@ async fn scan_media_folders(
             paths,
             include_subfolders,
             include_packages,
+            include_docs,
             excluded_folders,
             whitelisted_paths,
         )
     })
     .await
     .map_err(|e| format!("Scan task failed: {e}"))
+}
+
+#[tauri::command]
+async fn inspect_zip_archive(path: String) -> Result<ZipPreviewResult, String> {
+    tauri::async_runtime::spawn_blocking(move || list_zip_contents(&path))
+        .await
+        .map_err(|e| format!("ZIP inspection failed: {e}"))?
+}
+
+#[tauri::command]
+async fn preview_text_file(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || read_text_preview(&path))
+        .await
+        .map_err(|e| format!("Text preview failed: {e}"))?
+}
+
+#[tauri::command]
+async fn copy_image_clipboard(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || copy_image_to_clipboard(&path))
+        .await
+        .map_err(|e| format!("Clipboard task failed: {e}"))?
+}
+
+#[tauri::command]
+fn get_autostart_enabled() -> bool {
+    settings::get_windows_autostart()
+}
+
+#[tauri::command]
+fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+    settings::set_windows_autostart(enabled)
 }
 
 #[tauri::command]
@@ -222,6 +262,80 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let show_i = MenuItem::with_id(app, "show", "Open ClutterCut", true, None::<&str>)?;
+            let scan_i = MenuItem::with_id(app, "scan", "Quick Scan", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+
+            let menu = MenuBuilder::new(app)
+                .item(&show_i)
+                .item(&scan_i)
+                .separator()
+                .item(&quit_i)
+                .build()?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("cluttercut-tray")
+                .menu(&menu)
+                .tooltip("ClutterCut")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.unminimize();
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                    "scan" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.unminimize();
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                            let _ = window.emit("tray-quick-scan", ());
+                        }
+                    }
+                    "quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.unminimize();
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+
+            let _tray = tray_builder.build(app)?;
+
+            if std::env::args().any(|a| a == "--minimized") {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if settings::load_settings().minimize_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             get_default_folders,
             get_suggested_quick_folders,
@@ -247,7 +361,12 @@ pub fn run() {
             crop_image_area,
             strip_exif_image,
             scan_empty_folders,
-            trigger_app_update
+            trigger_app_update,
+            inspect_zip_archive,
+            preview_text_file,
+            copy_image_clipboard,
+            get_autostart_enabled,
+            set_autostart_enabled
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
