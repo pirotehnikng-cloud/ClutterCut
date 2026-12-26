@@ -1,0 +1,226 @@
+import { useEffect } from "react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  RefreshCw,
+  Sparkles,
+  X,
+} from "lucide-react";
+import logoUrl from "../assets/logo.png";
+import { openExternalUrl, RELEASES_URL, REPO_URL } from "../api/tauri";
+import type { UpdateCheckResult } from "../types";
+import { formatBytes } from "../utils/format";
+
+export type UpdateStatus =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "error";
+
+interface AboutModalProps {
+  currentVersion: string;
+  updateStatus: UpdateStatus;
+  updateInfo: UpdateCheckResult | null;
+  updateError: string | null;
+  onCheckUpdates: () => void;
+  onClose: () => void;
+}
+
+export function AboutModal({
+  currentVersion,
+  updateStatus,
+  updateInfo,
+  updateError,
+  onCheckUpdates,
+  onClose,
+}: AboutModalProps) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  const portableAsset = updateInfo?.assets.find((a) =>
+    a.name.toLowerCase().includes("portable.exe")
+  );
+  const setupAsset = updateInfo?.assets.find((a) =>
+    a.name.toLowerCase().includes("setup.exe")
+  );
+
+  return (
+    <div
+      className="modal-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="about-modal" role="dialog" aria-modal="true">
+        <button
+          type="button"
+          className="icon-btn-sm about-close"
+          onClick={onClose}
+          title="Закрыть (Esc)"
+        >
+          <X size={18} />
+        </button>
+
+        <div className="about-hero">
+          <img src={logoUrl} alt="ClutterCut" className="about-logo" />
+          <div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <h2 style={{ margin: 0, fontSize: 19, fontWeight: 700 }}>
+                ClutterCut
+              </h2>
+              <span className="version-badge">v{currentVersion}</span>
+            </div>
+            <p
+              style={{
+                margin: "5px 0 0",
+                color: "#94a3b8",
+                fontSize: 12.5,
+                lineHeight: 1.45,
+              }}
+            >
+              Двухоконный визуальный сортировщик скриншотов, коротких видео,
+              мемов и дубликатов. Безопасно отправляет лишнее в Корзину Windows.
+            </p>
+          </div>
+        </div>
+
+        <div className="about-tech">
+          <span>Tauri 2 · Rust · React · TypeScript</span>
+          <span>MIT License</span>
+        </div>
+
+        <div className="update-box">
+          <div className="update-box-header">
+            <span style={{ fontWeight: 600, fontSize: 13 }}>
+              Обновления программы
+            </span>
+            <button
+              type="button"
+              className="btn"
+              style={{ padding: "5px 10px", fontSize: 12 }}
+              onClick={onCheckUpdates}
+              disabled={updateStatus === "checking"}
+            >
+              <RefreshCw
+                size={13}
+                className={updateStatus === "checking" ? "spin" : ""}
+              />
+              {updateStatus === "checking"
+                ? "Проверяю..."
+                : "Проверить обновления"}
+            </button>
+          </div>
+
+          {updateStatus === "idle" && (
+            <div className="update-msg muted">
+              Проверка идёт через официальный релиз на GitHub.
+            </div>
+          )}
+
+          {updateStatus === "checking" && (
+            <div className="update-msg muted">
+              Запрашиваю последний релиз ClutterCut на GitHub...
+            </div>
+          )}
+
+          {updateStatus === "up_to_date" && (
+            <div className="update-msg ok">
+              <CheckCircle2 size={16} />
+              <span>
+                У вас установлена последняя версия (
+                <strong>v{updateInfo?.latestVersion ?? currentVersion}</strong>).
+              </span>
+            </div>
+          )}
+
+          {updateStatus === "available" && updateInfo && (
+            <div className="update-available">
+              <div className="update-msg new">
+                <Sparkles size={16} />
+                <span>
+                  Доступна новая версия{" "}
+                  <strong>v{updateInfo.latestVersion}</strong>!
+                </span>
+              </div>
+
+              {updateInfo.notes && (
+                <pre className="release-notes">{updateInfo.notes}</pre>
+              )}
+
+              <div className="update-downloads">
+                {portableAsset && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => void openExternalUrl(portableAsset.downloadUrl)}
+                  >
+                    <Download size={14} />
+                    Portable .exe ({formatBytes(portableAsset.sizeBytes)})
+                  </button>
+                )}
+
+                {setupAsset && (
+                  <button
+                    type="button"
+                    className="btn btn-cyan"
+                    onClick={() => void openExternalUrl(setupAsset.downloadUrl)}
+                  >
+                    <Download size={14} />
+                    Установщик ({formatBytes(setupAsset.sizeBytes)})
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void openExternalUrl(updateInfo.releaseUrl)}
+                >
+                  <ExternalLink size={14} />
+                  Страница релиза
+                </button>
+              </div>
+            </div>
+          )}
+
+          {updateStatus === "error" && (
+            <div className="update-msg err">
+              <AlertCircle size={16} />
+              <span>
+                Не удалось проверить обновления
+                {updateError ? `: ${updateError}` : "."}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="about-footer">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void openExternalUrl(REPO_URL)}
+          >
+            <ExternalLink size={14} />
+            GitHub репозиторий
+          </button>
+
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void openExternalUrl(RELEASES_URL)}
+          >
+            <Download size={14} />
+            Все релизы
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -5,6 +5,7 @@ import {
   FolderPlus,
   HardDrive,
   Image as ImageIcon,
+  Info,
   Layers,
   Monitor,
   RefreshCw,
@@ -36,6 +37,9 @@ interface SidebarProps {
   checkedCount: number;
   checkedBytes: number;
   freedSessionBytes: number;
+  appVersion: string;
+  hasUpdate: boolean;
+  onOpenAbout: () => void;
 }
 
 const CATEGORY_ORDER: CategoryKey[] = [
@@ -90,6 +94,9 @@ export function Sidebar({
   checkedCount,
   checkedBytes,
   freedSessionBytes,
+  appVersion,
+  hasUpdate,
+  onOpenAbout,
 }: SidebarProps) {
   const getCatStats = (cat: CategoryKey): [number, number] => {
     if (!stats) return [0, 0];
@@ -246,6 +253,20 @@ export function Sidebar({
           <span>Освобождено за сессию:</span>
           <strong>{formatBytes(freedSessionBytes)}</strong>
         </div>
+        <button
+          type="button"
+          className="btn about-trigger"
+          onClick={onOpenAbout}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <Info size={14} />
+            О программе
+          </span>
+          <span className="about-trigger-right">
+            {hasUpdate && <span className="update-dot" title="Доступно обновление" />}
+            <span style={{ color: "#94a3b8", fontSize: 11 }}>v{appVersion}</span>
+          </span>
+        </button>
       </div>
     </aside>
   );

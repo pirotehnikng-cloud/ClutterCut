@@ -75,3 +75,20 @@ export interface MoveResult {
   processedPaths: string[];
   failed: FailedAction[];
 }
+
+export interface ReleaseAsset {
+  name: string;
+  downloadUrl: string;
+  sizeBytes: number;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseName: string;
+  releaseUrl: string;
+  publishedAt: string | null;
+  notes: string;
+  assets: ReleaseAsset[];
+}

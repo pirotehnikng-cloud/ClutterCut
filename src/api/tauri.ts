@@ -1,12 +1,20 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   FolderOption,
   MediaItem,
   MoveResult,
   ScanResult,
   TrashResult,
+  UpdateCheckResult,
 } from "../types";
+
+export const REPO_URL = "https://github.com/pirotehnikng-cloud/ClutterCut";
+export const RELEASES_URL = `${REPO_URL}/releases`;
+const LATEST_RELEASE_API =
+  "https://api.github.com/repos/pirotehnikng-cloud/ClutterCut/releases/latest";
 
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -188,4 +196,85 @@ export async function organizeFiles(
     targetDir,
     moveMode,
   });
+}
+
+export async function getAppVersion(): Promise<string> {
+  if (!isTauriEnv()) return "0.1.0";
+  try {
+    return await getVersion();
+  } catch {
+    return "0.1.0";
+  }
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!isTauriEnv()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  await openUrl(url);
+}
+
+function normalizeVersion(raw: string): string {
+  return raw.trim().replace(/^v/i, "").split("-")[0] || "0.0.0";
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = normalizeVersion(a).split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = normalizeVersion(b).split(".").map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i += 1) {
+    const va = pa[i] ?? 0;
+    const vb = pb[i] ?? 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
+interface GitHubReleaseApiResponse {
+  tag_name?: string;
+  name?: string;
+  html_url?: string;
+  published_at?: string;
+  body?: string;
+  assets?: Array<{
+    name?: string;
+    browser_download_url?: string;
+    size?: number;
+  }>;
+}
+
+export async function checkForUpdates(): Promise<UpdateCheckResult> {
+  const currentVersion = await getAppVersion();
+  const response = await fetch(LATEST_RELEASE_API, {
+    headers: {
+      Accept: "application/vnd.github+json",
+    },
+  });
+
+  if (!response.ok) {
+    throw new Error(`GitHub API ответил со статусом ${response.status}`);
+  }
+
+  const data = (await response.json()) as GitHubReleaseApiResponse;
+  const latestVersion = normalizeVersion(data.tag_name ?? currentVersion);
+  const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
+
+  return {
+    currentVersion: normalizeVersion(currentVersion),
+    latestVersion,
+    hasUpdate,
+    releaseName: data.name || `ClutterCut v${latestVersion}`,
+    releaseUrl: data.html_url || RELEASES_URL,
+    publishedAt: data.published_at ?? null,
+    notes: data.body?.trim() || "",
+    assets: (data.assets ?? [])
+      .filter((a) => Boolean(a.name && a.browser_download_url))
+      .map((a) => ({
+        name: a.name ?? "installer",
+        downloadUrl: a.browser_download_url ?? RELEASES_URL,
+        sizeBytes: a.size ?? 0,
+      })),
+  };
 }

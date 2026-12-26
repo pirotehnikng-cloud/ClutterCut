@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  checkForUpdates,
+  getAppVersion,
   getDefaultFolders,
   organizeFiles,
   openInExplorer,
@@ -8,6 +10,7 @@ import {
   scanMediaFolders,
   sendToTrash,
 } from "./api/tauri";
+import { AboutModal, type UpdateStatus } from "./components/AboutModal";
 import { FocusTriageModal } from "./components/FocusTriageModal";
 import { MediaGrid } from "./components/MediaGrid";
 import { PreviewPane } from "./components/PreviewPane";
@@ -18,6 +21,7 @@ import type {
   MediaItem,
   ScanStats,
   SortKey,
+  UpdateCheckResult,
   ViewMode,
 } from "./types";
 import { formatBytes } from "./utils/format";
@@ -79,6 +83,11 @@ export function App() {
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [freedSessionBytes, setFreedSessionBytes] = useState(0);
   const [focusOpen, setFocusOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [appVersion, setAppVersion] = useState("0.1.0");
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -111,8 +120,30 @@ export function App() {
     [showToast]
   );
 
+  const handleCheckUpdates = useCallback(async (silent = false) => {
+    if (!silent) {
+      setUpdateStatus("checking");
+      setUpdateError(null);
+    }
+    try {
+      const result = await checkForUpdates();
+      setAppVersion(result.currentVersion);
+      setUpdateInfo(result);
+      setUpdateStatus(result.hasUpdate ? "available" : "up_to_date");
+    } catch (err) {
+      if (!silent) {
+        setUpdateStatus("error");
+        setUpdateError(err instanceof Error ? err.message : String(err));
+      }
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
+    getAppVersion().then((v) => {
+      if (!cancelled) setAppVersion(v);
+    });
+    void handleCheckUpdates(true);
     getDefaultFolders().then((list) => {
       if (cancelled) return;
       setFolders(list);
@@ -125,7 +156,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [runScan]);
+  }, [runScan, handleCheckUpdates]);
 
   const stats = useMemo(
     () => (allItems.length > 0 || scanDurationMs > 0 ? computeStats(allItems, scanDurationMs) : null),
@@ -308,9 +339,9 @@ export function App() {
     setActiveId(filteredItems[nextIdx].id);
   }, [filteredItems, activeIndex]);
 
-  // Global keyboard shortcuts when Focus mode is closed
+  // Global keyboard shortcuts when modals are closed
   useEffect(() => {
-    if (focusOpen) return;
+    if (focusOpen || aboutOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
@@ -351,6 +382,7 @@ export function App() {
     checkedIds,
     handleKeepAndNext,
     trashPaths,
+    aboutOpen,
   ]);
 
   return (
@@ -378,6 +410,14 @@ export function App() {
         checkedCount={checkedIds.size}
         checkedBytes={checkedBytes}
         freedSessionBytes={freedSessionBytes}
+        appVersion={appVersion}
+        hasUpdate={updateStatus === "available"}
+        onOpenAbout={() => {
+          setAboutOpen(true);
+          if (updateStatus === "idle") {
+            void handleCheckUpdates(false);
+          }
+        }}
       />
 
       <MediaGrid
@@ -438,6 +478,17 @@ export function App() {
           onTrashCurrent={(item) => void trashPaths([item.id])}
           onKeepCurrent={handleKeepAndNext}
           onMoveCurrent={(item) => void movePaths([item.id])}
+        />
+      )}
+
+      {aboutOpen && (
+        <AboutModal
+          currentVersion={appVersion}
+          updateStatus={updateStatus}
+          updateInfo={updateInfo}
+          updateError={updateError}
+          onCheckUpdates={() => void handleCheckUpdates(false)}
+          onClose={() => setAboutOpen(false)}
         />
       )}
 
