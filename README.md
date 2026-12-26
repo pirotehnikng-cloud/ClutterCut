@@ -1,17 +1,17 @@
 # ClutterCut
 
-A fast, visual dual-pane desktop utility for decluttering and organizing your PC's media & downloads folders (`Downloads`, `Desktop`, `Screenshots`, messenger caches, old installers, and custom directories). Built with **Tauri 2**, **Rust**, **React**, and **TypeScript**.
+A fast, visual dual-pane desktop utility for decluttering and organizing your PC's media & downloads folders (`Downloads`, `Desktop`, `Screenshots`, `ShareX`, `Steam Screenshots`, `Game Bar Captures`, `Telegram Desktop`, `WhatsApp`, old installers, and custom directories). Built with **Tauri 2**, **Rust**, **React**, and **TypeScript**.
 
 ## Features
 
-- **Quick Target Buckets (`1`–`6` & Drag-and-Drop):** Pin up to 6 custom folders (pick existing folders or create new ones right inside the app, including a 1-click starter pack for *Memes, Receipts & Docs, Work, Personal Photos*) and sort files with a single keystroke or drag-and-drop.
-- **Inline & Batch Rename (`F2`):** Click any filename or press `F2` to rename it in place (selecting only the stem), or batch-rename multiple files with `{orig}`, `{date}`, `{n}` templates and live *Before → After* preview.
-- **Session Undo (`Ctrl+Z`):** Instantly revert accidental moves, auto-organization, or renames.
-- **Auto-Organize by Date or Category:** Sort selected or filtered files into `YYYY-MM` folders or category subfolders in one click.
-- **Side-by-Side Duplicate Comparison:** Compare exact (`SHA-256`) or visually similar (`dHash`) copies side by side with resolution and file size, or use **"Keep 1, select copies"**.
-- **Smart Scanning & Document Protection:** Automatically detects `Screenshots`, `Short Videos` (with live grid thumbnails), `Memes & Web Clutter`, `Installers & Archives`, and protects receipts/contracts using local `Windows.Media.Ocr`.
-- **Persistent Settings, Exclusions & Whitelist:** Remembers your folders, sort order, excluded directories, and whitelisted files (`W`).
-- **About & Update Check:** Built-in GitHub Releases version check.
+- **High-Speed Virtualized Grid & Disk Thumbnail Cache:** Smooth 60fps scrolling over 10,000+ items using `@tanstack/react-virtual` and a Rust disk JPEG thumbnail cache.
+- **Disk Usage Bar & Empty Folder Cleanup:** Visual storage breakdown across categories and safe detection/removal of empty subfolders into Recycle Bin.
+- **Image Zoom, Pan, Rotate & Crop:** Scroll-wheel zoom (`1x–6x`), drag-to-pan, 90° rotation, and visual area cropping right in the preview pane before sorting.
+- **Quick Target Buckets (`1`–`6` & Drag-and-Drop):** Pin up to 6 custom folders (pick existing folders or create new ones inside the app) and sort files with a single keystroke or drag-and-drop.
+- **Smart Rules & OCR Quick Suggestions:** One-click selection presets (*Old Screenshots > 30d*, *Old Installers > 14d*, *Old Files > 60d*), plus automatic *Windows.Media.Ocr* receipt/document detection with 1-click routing to your Docs folder.
+- **Inline & Batch Rename (`F2`) + Session Undo (`Ctrl+Z`):** Rename single files inline or batch-rename with `{orig}`, `{date}`, `{n}` templates, and revert accidental moves/renames anytime.
+- **Auto-Organize & Side-by-Side Duplicate Diff:** Organize into `YYYY-MM` or category folders, compare `SHA-256` / `dHash` duplicates side by side, or use **"Keep 1, select copies"**.
+- **In-App Self-Update:** Built-in GitHub Releases check with 1-click automatic update for Portable and Setup builds.
 
 ## Keyboard Shortcuts
 

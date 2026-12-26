@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type WheelEvent } from "react";
 import {
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Columns2,
+  Crop,
   ExternalLink,
   FolderInput,
   FolderOpen,
@@ -11,10 +13,14 @@ import {
   Grid,
   Package,
   Pencil,
+  RotateCw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
+  X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { toMediaUrl } from "../api/tauri";
 import type { MediaItem, QuickFolder } from "../types";
@@ -29,6 +35,14 @@ interface PreviewPaneProps {
   onStartRename: () => void;
   onCancelRename: () => void;
   onRenameItem: (item: MediaItem, newName: string) => void;
+  onRotateImage: (item: MediaItem, clockwise: boolean) => void;
+  onCropImage: (
+    item: MediaItem,
+    x: number,
+    y: number,
+    width: number,
+    height: number
+  ) => void;
   onMoveToQuickFolder: (paths: string[], folder: QuickFolder) => void;
   onOpenQuickFoldersConfig: () => void;
   onTrashSingleOrChecked: () => void;
@@ -40,6 +54,13 @@ interface PreviewPaneProps {
   onOpenDefault: (path: string) => void;
 }
 
+interface CropBox {
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+}
+
 export function PreviewPane({
   item,
   duplicatePartners,
@@ -49,6 +70,8 @@ export function PreviewPane({
   onStartRename,
   onCancelRename,
   onRenameItem,
+  onRotateImage,
+  onCropImage,
   onMoveToQuickFolder,
   onOpenQuickFoldersConfig,
   onTrashSingleOrChecked,
@@ -60,12 +83,31 @@ export function PreviewPane({
   onOpenDefault,
 }: PreviewPaneProps) {
   const [checkerboard, setCheckerboard] = useState(false);
-  const [compareMode, setCompareMode] = useState(false);
+  const [compareState, setCompareState] = useState<{ forId: string; on: boolean }>({
+    forId: "",
+    on: false,
+  });
   const [partnerState, setPartnerState] = useState<{ forId: string; idx: number }>({
     forId: "",
     idx: 0,
   });
   const [dragOverSlotId, setDragOverSlotId] = useState<string | null>(null);
+
+  // Zoom & Pan state scoped to item.id
+  const [zoomState, setZoomState] = useState<{
+    forId: string;
+    scale: number;
+    panX: number;
+    panY: number;
+  }>({ forId: "", scale: 1, panX: 0, panY: 0 });
+  const [isPanning, setIsPanning] = useState(false);
+  const panStartRef = useRef({ x: 0, y: 0, origX: 0, origY: 0 });
+
+  // Crop mode state scoped to item.id
+  const [cropForId, setCropForId] = useState<string | null>(null);
+  const [cropBox, setCropBox] = useState<CropBox | null>(null);
+  const isCroppingDragRef = useRef(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
   const [draftName, setDraftName] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -74,7 +116,6 @@ export function PreviewPane({
     if (!isRenaming || !item || !inputRef.current) return;
     const el = inputRef.current;
     el.value = item.name;
-    setDraftName(item.name);
     el.focus();
     const dot = el.value.lastIndexOf(".");
     el.setSelectionRange(0, dot > 0 ? dot : el.value.length);
@@ -95,6 +136,21 @@ export function PreviewPane({
     }
   };
 
+  // Match OCR doc hint to a quick folder if available
+  const suggestedDocFolder = useMemo(() => {
+    if (!item?.isDocumentLikely || quickFolders.length === 0) return null;
+    const found = quickFolders.find((qf) => {
+      const l = qf.label.toLowerCase();
+      return (
+        l.includes("чек") ||
+        l.includes("док") ||
+        l.includes("doc") ||
+        l.includes("receipt")
+      );
+    });
+    return found ?? quickFolders[0];
+  }, [item?.isDocumentLikely, quickFolders]);
+
   const handleDropOnFolder = (e: DragEvent, qf: QuickFolder) => {
     e.preventDefault();
     setDragOverSlotId(null);
@@ -109,7 +165,7 @@ export function PreviewPane({
         );
       }
     } catch {
-      // ignore invalid drag payload
+      // ignore
     }
   };
 
@@ -125,21 +181,123 @@ export function PreviewPane({
             Выберите файл слева
           </div>
           <div style={{ maxWidth: 280, lineHeight: 1.5 }}>
-            Здесь сразу откроется картинка, видео или карточка архива. Работают
-            стрелки, F2 (переименовать), клавиши 1–6 (быстрые папки) и Del.
+            Здесь сразу откроется картинка (с зумом), видео или карточка архива.
+            Работают стрелки, F2, клавиши 1–6 (быстрые папки) и Del.
           </div>
         </div>
       </aside>
     );
   }
 
-  const mediaUrl = toMediaUrl(item.path);
+  const isEditableImage =
+    item.mediaKind === "image" &&
+    ["png", "jpg", "jpeg", "webp", "bmp"].includes(item.ext);
+  const mediaUrl = `${toMediaUrl(item.path)}${
+    item.path.startsWith("data:") ? "" : `?v=${item.modifiedMs}`
+  }`;
+
+  const compareMode =
+    compareState.forId === item.id &&
+    compareState.on &&
+    duplicatePartners.length > 0;
   const effectivePartnerIdx =
     partnerState.forId === item.id ? partnerState.idx : 0;
-  const partner =
-    compareMode && duplicatePartners.length > 0
-      ? duplicatePartners[effectivePartnerIdx % duplicatePartners.length]
-      : null;
+  const partner = compareMode
+    ? duplicatePartners[effectivePartnerIdx % duplicatePartners.length]
+    : null;
+
+  const zoom =
+    zoomState.forId === item.id
+      ? zoomState
+      : { forId: item.id, scale: 1, panX: 0, panY: 0 };
+  const isCropping = cropForId === item.id;
+
+  const updateZoom = (nextScale: number, panX = zoom.panX, panY = zoom.panY) => {
+    const clamped = Math.min(6, Math.max(1, Number(nextScale.toFixed(2))));
+    setZoomState({
+      forId: item.id,
+      scale: clamped,
+      panX: clamped === 1 ? 0 : panX,
+      panY: clamped === 1 ? 0 : panY,
+    });
+  };
+
+  const handleWheel = (e: WheelEvent) => {
+    if (item.mediaKind !== "image" || isCropping || compareMode) return;
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.35 : -0.35;
+    updateZoom(zoom.scale + delta);
+  };
+
+  const handleStageMouseDown = (e: MouseEvent<HTMLDivElement>) => {
+    if (isCropping && imgRef.current) {
+      const rect = imgRef.current.getBoundingClientRect();
+      const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+      const y = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+      isCroppingDragRef.current = true;
+      setCropBox({ startX: x, startY: y, endX: x, endY: y });
+      return;
+    }
+    if (zoom.scale > 1) {
+      setIsPanning(true);
+      panStartRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        origX: zoom.panX,
+        origY: zoom.panY,
+      };
+    }
+  };
+
+  const handleStageMouseMove = (e: MouseEvent<HTMLDivElement>) => {
+    if (isCropping && isCroppingDragRef.current && imgRef.current) {
+      const rect = imgRef.current.getBoundingClientRect();
+      const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+      const y = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+      setCropBox((prev) => (prev ? { ...prev, endX: x, endY: y } : null));
+      return;
+    }
+    if (isPanning) {
+      const dx = e.clientX - panStartRef.current.x;
+      const dy = e.clientY - panStartRef.current.y;
+      updateZoom(zoom.scale, panStartRef.current.origX + dx, panStartRef.current.origY + dy);
+    }
+  };
+
+  const handleStageMouseUp = () => {
+    setIsPanning(false);
+    isCroppingDragRef.current = false;
+  };
+
+  const normalizedCrop = cropBox
+    ? {
+        left: Math.min(cropBox.startX, cropBox.endX),
+        top: Math.min(cropBox.startY, cropBox.endY),
+        width: Math.abs(cropBox.endX - cropBox.startX),
+        height: Math.abs(cropBox.endY - cropBox.startY),
+      }
+    : null;
+
+  const applyCrop = () => {
+    if (!normalizedCrop || !imgRef.current) return;
+    const rect = imgRef.current.getBoundingClientRect();
+    const natW = imgRef.current.naturalWidth;
+    const natH = imgRef.current.naturalHeight;
+    if (rect.width <= 0 || rect.height <= 0 || !natW || !natH) return;
+
+    const scaleX = natW / rect.width;
+    const scaleY = natH / rect.height;
+    const pxX = Math.round(normalizedCrop.left * scaleX);
+    const pxY = Math.round(normalizedCrop.top * scaleY);
+    const pxW = Math.round(normalizedCrop.width * scaleX);
+    const pxH = Math.round(normalizedCrop.height * scaleY);
+
+    setCropForId(null);
+    setCropBox(null);
+    if (pxW >= 8 && pxH >= 8) {
+      onCropImage(item, pxX, pxY, pxW, pxH);
+    }
+  };
 
   return (
     <aside className="panel">
@@ -174,34 +332,102 @@ export function PreviewPane({
           )}
           <div style={{ fontSize: 11, color: "#64748b" }}>
             {item.ext.toUpperCase()} · {formatBytes(item.sizeBytes)}
+            {zoom.scale > 1 && ` · ${Math.round(zoom.scale * 100)}%`}
           </div>
         </div>
 
-        <div style={{ display: "flex", gap: 5 }}>
+        <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
           {duplicatePartners.length > 0 && (
             <button
               className={`btn ${compareMode ? "btn-cyan" : ""}`}
               style={{ padding: "5px 8px", fontSize: 11.5 }}
-              onClick={() => setCompareMode((v) => !v)}
+              onClick={() =>
+                setCompareState({ forId: item.id, on: !compareMode })
+              }
               title="Сравнить дубликаты бок о бок"
             >
               <Columns2 size={14} />
-              Сравнить ({duplicatePartners.length})
+              ({duplicatePartners.length})
             </button>
           )}
 
-          {item.mediaKind === "image" && (
-            <button
-              className={`btn ${checkerboard ? "btn-cyan" : ""}`}
-              style={{ padding: "5px 8px" }}
-              onClick={() => setCheckerboard((v) => !v)}
-              title="Показать шахматный фон для прозрачных PNG"
-            >
-              <Grid size={14} />
-            </button>
+          {isEditableImage && !compareMode && (
+            <>
+              <button
+                className="btn"
+                style={{ padding: "5px 7px" }}
+                onClick={() => onRotateImage(item, true)}
+                title="Повернуть на 90° по часовой"
+              >
+                <RotateCw size={14} />
+              </button>
+              <button
+                className={`btn ${isCropping ? "btn-cyan" : ""}`}
+                style={{ padding: "5px 7px" }}
+                onClick={() => {
+                  updateZoom(1);
+                  setCropBox(null);
+                  setCropForId(isCropping ? null : item.id);
+                }}
+                title="Обрезать изображение"
+              >
+                <Crop size={14} />
+              </button>
+            </>
+          )}
+
+          {item.mediaKind === "image" && !compareMode && (
+            <>
+              <button
+                className="btn"
+                style={{ padding: "5px 7px" }}
+                onClick={() =>
+                  updateZoom(zoom.scale > 1 ? 1 : 2)
+                }
+                title={zoom.scale > 1 ? "Сбросить зум" : "Увеличить (или колесо мыши)"}
+              >
+                {zoom.scale > 1 ? <ZoomOut size={14} /> : <ZoomIn size={14} />}
+              </button>
+              <button
+                className={`btn ${checkerboard ? "btn-cyan" : ""}`}
+                style={{ padding: "5px 7px" }}
+                onClick={() => setCheckerboard((v) => !v)}
+                title="Шахматный фон для прозрачных PNG"
+              >
+                <Grid size={14} />
+              </button>
+            </>
           )}
         </div>
       </div>
+
+      {isCropping && (
+        <div className="crop-toolbar">
+          <span>Выделите область мышкой на картинке</span>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button
+              type="button"
+              className="btn"
+              style={{ padding: "3px 8px", fontSize: 11.5 }}
+              onClick={() => {
+                setCropForId(null);
+                setCropBox(null);
+              }}
+            >
+              <X size={12} /> Отмена
+            </button>
+            <button
+              type="button"
+              className="btn btn-cyan"
+              style={{ padding: "3px 9px", fontSize: 11.5 }}
+              disabled={!normalizedCrop || normalizedCrop.width < 8 || normalizedCrop.height < 8}
+              onClick={applyCrop}
+            >
+              <Check size={12} /> Обрезать
+            </button>
+          </div>
+        </div>
+      )}
 
       {partner ? (
         <div className="compare-stage">
@@ -307,11 +533,59 @@ export function PreviewPane({
       ) : (
         <div
           className={`preview-stage ${checkerboard ? "checkerboard" : ""}`}
-          onDoubleClick={() => onOpenDefault(item.path)}
-          title="Двойной клик — открыть внешней программой"
+          style={{
+            cursor: isCropping
+              ? "crosshair"
+              : zoom.scale > 1
+              ? "grab"
+              : "default",
+          }}
+          onWheel={handleWheel}
+          onMouseDown={handleStageMouseDown}
+          onMouseMove={handleStageMouseMove}
+          onMouseUp={handleStageMouseUp}
+          onMouseLeave={handleStageMouseUp}
+          onDoubleClick={() => {
+            if (isCropping) return;
+            if (zoom.scale > 1) updateZoom(1);
+            else onOpenDefault(item.path);
+          }}
+          title={
+            item.mediaKind === "image"
+              ? "Колесо мыши — зум · Двойной клик — открыть внешней программой"
+              : "Двойной клик — открыть внешней программой"
+          }
         >
           {item.mediaKind === "image" ? (
-            <img src={mediaUrl} alt={item.name} className="preview-media" />
+            <div
+              style={{
+                position: "relative",
+                display: "inline-flex",
+                maxWidth: "100%",
+                maxHeight: "100%",
+                transform: `translate(${zoom.panX}px, ${zoom.panY}px) scale(${zoom.scale})`,
+                transition: isPanning ? "none" : "transform 0.08s ease-out",
+              }}
+            >
+              <img
+                ref={imgRef}
+                src={mediaUrl}
+                alt={item.name}
+                draggable={false}
+                className="preview-media"
+              />
+              {isCropping && normalizedCrop && normalizedCrop.width > 2 && (
+                <div
+                  className="crop-rect"
+                  style={{
+                    left: normalizedCrop.left,
+                    top: normalizedCrop.top,
+                    width: normalizedCrop.width,
+                    height: normalizedCrop.height,
+                  }}
+                />
+              )}
+            </div>
           ) : item.mediaKind === "video" ? (
             <video
               key={item.path}
@@ -436,9 +710,23 @@ export function PreviewPane({
 
       <div className="preview-meta">
         {item.isDocumentLikely && (
-          <div className="doc-warning">
-            <ShieldAlert size={14} />
-            <span>{item.ocrHint ?? "Похоже на документ — проверьте перед удалением"}</span>
+          <div className="doc-warning-row">
+            <div className="doc-warning" style={{ flex: 1 }}>
+              <ShieldAlert size={14} />
+              <span>{item.ocrHint ?? "Похоже на документ"}</span>
+            </div>
+            {suggestedDocFolder && (
+              <button
+                type="button"
+                className="btn btn-cyan"
+                style={{ padding: "4px 9px", fontSize: 11 }}
+                onClick={() =>
+                  onMoveToQuickFolder([item.path], suggestedDocFolder)
+                }
+              >
+                → В «{suggestedDocFolder.label}»
+              </button>
+            )}
           </div>
         )}
 

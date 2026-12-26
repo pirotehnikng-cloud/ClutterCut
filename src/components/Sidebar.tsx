@@ -4,6 +4,7 @@ import {
   FileText,
   Film,
   FolderPlus,
+  FolderX,
   HardDrive,
   Image as ImageIcon,
   Info,
@@ -46,6 +47,7 @@ interface SidebarProps {
   appVersion: string;
   hasUpdate: boolean;
   rulesCount: number;
+  onOpenEmptyFolders: () => void;
   onOpenSettings: () => void;
   onOpenAbout: () => void;
 }
@@ -114,6 +116,7 @@ export function Sidebar({
   appVersion,
   hasUpdate,
   rulesCount,
+  onOpenEmptyFolders,
   onOpenSettings,
   onOpenAbout,
 }: SidebarProps) {
@@ -228,6 +231,18 @@ export function Sidebar({
                 Сканировать папки
               </>
             )}
+          </button>
+
+          <button
+            type="button"
+            className="btn"
+            style={{ width: "100%", marginTop: 6, padding: "6px 10px", fontSize: 12 }}
+            onClick={onOpenEmptyFolders}
+            disabled={selectedFolders.size === 0}
+            title="Найти и удалить пустые подпапки в выбранных каталогах"
+          >
+            <FolderX size={14} color="#fbbf24" />
+            Найти пустые папки
           </button>
         </div>
 

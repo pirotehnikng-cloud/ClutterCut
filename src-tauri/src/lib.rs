@@ -1,15 +1,18 @@
 mod ocr;
 mod scanner;
 mod settings;
+mod thumbs;
 
 use ocr::OcrMatch;
 use scanner::{
-    auto_organize_files, batch_rename_files, move_files_detailed, move_files_to_folder,
-    open_file_default, rename_single_file, restore_moved_files, reveal_in_explorer, scan_folders,
-    trash_files, AutoOrganizeInput, BatchRenameInput, BatchRenameResult, DetailedMoveResult,
-    FolderOption, MoveEntry, MoveResult, RenameEntry, ScanResult, TrashResult,
+    auto_organize_files, batch_rename_files, find_empty_folders, install_app_update,
+    move_files_detailed, move_files_to_folder, open_file_default, rename_single_file,
+    restore_moved_files, reveal_in_explorer, scan_folders, trash_files, AutoOrganizeInput,
+    BatchRenameInput, BatchRenameResult, DetailedMoveResult, FolderOption, MoveEntry, MoveResult,
+    RenameEntry, ScanResult, TrashResult,
 };
 use settings::{AppSettings, QuickFolder};
+use thumbs::{crop_image, ensure_thumbnails, rotate_image, ImageEditResult, ThumbResult};
 
 #[tauri::command]
 fn get_default_folders() -> Vec<FolderOption> {
@@ -55,6 +58,13 @@ async fn scan_media_folders(
     })
     .await
     .map_err(|e| format!("Scan task failed: {e}"))
+}
+
+#[tauri::command]
+async fn generate_thumbnails(paths: Vec<String>) -> Result<Vec<ThumbResult>, String> {
+    tauri::async_runtime::spawn_blocking(move || ensure_thumbnails(paths))
+        .await
+        .map_err(|e| format!("Thumbnails task failed: {e}"))
 }
 
 #[tauri::command]
@@ -134,6 +144,49 @@ async fn auto_organize(
         .map_err(|e| format!("Auto-organize task failed: {e}"))
 }
 
+#[tauri::command]
+async fn rotate_image_90(path: String, clockwise: bool) -> Result<ImageEditResult, String> {
+    tauri::async_runtime::spawn_blocking(move || rotate_image(&path, clockwise))
+        .await
+        .map_err(|e| format!("Rotate task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn crop_image_area(
+    path: String,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> Result<ImageEditResult, String> {
+    tauri::async_runtime::spawn_blocking(move || crop_image(&path, x, y, width, height))
+        .await
+        .map_err(|e| format!("Crop task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn scan_empty_folders(
+    paths: Vec<String>,
+    excluded_folders: Vec<String>,
+) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || find_empty_folders(paths, excluded_folders))
+        .await
+        .map_err(|e| format!("Empty folders scan failed: {e}"))
+}
+
+#[tauri::command]
+async fn trigger_app_update(
+    app: tauri::AppHandle,
+    download_url: String,
+    asset_name: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        install_app_update(&app, &download_url, &asset_name)
+    })
+    .await
+    .map_err(|e| format!("Update task failed: {e}"))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -146,6 +199,7 @@ pub fn run() {
             load_app_settings,
             save_app_settings,
             scan_media_folders,
+            generate_thumbnails,
             detect_documents_ocr,
             send_to_trash,
             open_in_explorer,
@@ -155,7 +209,11 @@ pub fn run() {
             undo_moved_files,
             rename_file,
             batch_rename,
-            auto_organize
+            auto_organize,
+            rotate_image_90,
+            crop_image_area,
+            scan_empty_folders,
+            trigger_app_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

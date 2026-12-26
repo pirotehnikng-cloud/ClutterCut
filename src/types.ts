@@ -78,6 +78,19 @@ export interface OcrMatch {
   hint: string;
 }
 
+export interface ThumbResult {
+  path: string;
+  thumbPath: string;
+}
+
+export interface ImageEditResult {
+  path: string;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  modifiedMs: number;
+}
+
 export type QuickColor = "amber" | "teal" | "sky" | "rose" | "violet" | "emerald";
 
 export interface QuickFolder {

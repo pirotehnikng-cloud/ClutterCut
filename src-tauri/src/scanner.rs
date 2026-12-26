@@ -140,10 +140,30 @@ pub fn get_default_folders() -> Vec<FolderOption> {
             Some(pics.join("Снимки экрана")),
             true,
         );
+        push_if_exists("whatsapp_pics", "WhatsApp", Some(pics.join("WhatsApp")), false);
         push_if_exists("pictures", "Изображения", Some(pics), false);
     }
 
-    push_if_exists("videos", "Видео", dirs::video_dir(), false);
+    if let Some(docs) = dirs::document_dir() {
+        push_if_exists(
+            "sharex",
+            "ShareX Скриншоты",
+            Some(docs.join("ShareX").join("Screenshots")),
+            false,
+        );
+    }
+
+    let videos = dirs::video_dir();
+    if let Some(v) = &videos {
+        push_if_exists("captures", "Клипы (Game Bar Captures)", Some(v.join("Captures")), false);
+    }
+    push_if_exists("videos", "Видео", videos, false);
+
+    // Optional Steam screenshots discovery
+    let steam_userdata = PathBuf::from(r"C:\Program Files (x86)\Steam\userdata");
+    if steam_userdata.exists() {
+        push_if_exists("steam_userdata", "Steam Скриншоты", Some(steam_userdata), false);
+    }
 
     folders
 }
@@ -1235,5 +1255,152 @@ pub fn open_file_default(path: &str) -> Result<(), String> {
             .spawn()
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+}
+
+pub fn find_empty_folders(paths: Vec<String>, excluded_folders: Vec<String>) -> Vec<String> {
+    let excluded_lower: Vec<String> = excluded_folders
+        .into_iter()
+        .map(|s| s.trim().trim_end_matches(['\\', '/']).to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut empties = Vec::new();
+    let mut seen = HashSet::new();
+
+    for raw_root in paths {
+        let root = PathBuf::from(raw_root.trim());
+        if !root.exists() || !root.is_dir() {
+            continue;
+        }
+        let walker = WalkDir::new(&root)
+            .follow_links(false)
+            .contents_first(true)
+            .into_iter()
+            .filter_entry(|e| !is_ignored_dir(e, &excluded_lower));
+
+        for entry in walker.flatten() {
+            if !entry.file_type().is_dir() {
+                continue;
+            }
+            let dir_path = entry.path();
+            if dir_path == root {
+                continue;
+            }
+            let key = dir_path.to_string_lossy().to_lowercase();
+            if !seen.insert(key) {
+                continue;
+            }
+            if let Ok(mut rd) = fs::read_dir(dir_path) {
+                if rd.next().is_none() {
+                    empties.push(dir_path.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+
+    empties.sort();
+    empties
+}
+
+pub fn install_app_update(
+    app: &tauri::AppHandle,
+    download_url: &str,
+    asset_name: &str,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        if !download_url.starts_with("https://github.com/")
+            && !download_url.starts_with("https://objects.githubusercontent.com/")
+        {
+            return Err("Недоверенный URL обновления".to_string());
+        }
+
+        let current_exe =
+            std::env::current_exe().map_err(|e| format!("Не найден путь к приложению: {e}"))?;
+        let lower_name = asset_name.to_lowercase();
+        let temp_dir = std::env::temp_dir();
+
+        if lower_name.ends_with("-setup.exe") || lower_name.ends_with(".msi") {
+            let installer_path = temp_dir.join(format!("ClutterCut_update_{asset_name}"));
+            let status = Command::new("curl.exe")
+                .args([
+                    "-L",
+                    "--fail",
+                    "--silent",
+                    "--show-error",
+                    "-o",
+                    &installer_path.to_string_lossy(),
+                    download_url,
+                ])
+                .status()
+                .map_err(|e| format!("Ошибка запуска curl.exe: {e}"))?;
+            if !status.success() {
+                return Err("Не удалось скачать установщик с GitHub".to_string());
+            }
+            Command::new(&installer_path)
+                .spawn()
+                .map_err(|e| format!("Не удалось запустить установщик: {e}"))?;
+            app.exit(0);
+            return Ok(());
+        }
+
+        // Portable self-replace flow
+        let exe_dir = current_exe
+            .parent()
+            .ok_or_else(|| "Не найдена папка приложения".to_string())?;
+        let new_exe = exe_dir.join("ClutterCut.update.exe");
+        let status = Command::new("curl.exe")
+            .args([
+                "-L",
+                "--fail",
+                "--silent",
+                "--show-error",
+                "-o",
+                &new_exe.to_string_lossy(),
+                download_url,
+            ])
+            .status()
+            .map_err(|e| format!("Ошибка запуска curl.exe: {e}"))?;
+        if !status.success() {
+            let _ = fs::remove_file(&new_exe);
+            return Err("Не удалось скачать обновление с GitHub".to_string());
+        }
+        let downloaded_size = fs::metadata(&new_exe).map(|m| m.len()).unwrap_or(0);
+        if downloaded_size < 1_000_000 {
+            let _ = fs::remove_file(&new_exe);
+            return Err("Скачанный файл обновления повреждён".to_string());
+        }
+
+        let bat_path = temp_dir.join("cluttercut_self_update.cmd");
+        let cur_str = current_exe.to_string_lossy();
+        let new_str = new_exe.to_string_lossy();
+        let script = format!(
+            "@echo off\r\n\
+             timeout /t 2 /nobreak >nul\r\n\
+             move /Y \"{new_str}\" \"{cur_str}\" >nul\r\n\
+             if errorlevel 1 (\r\n\
+               timeout /t 2 /nobreak >nul\r\n\
+               move /Y \"{new_str}\" \"{cur_str}\" >nul\r\n\
+             )\r\n\
+             start \"\" \"{cur_str}\"\r\n\
+             del \"%~f0\"\r\n"
+        );
+        fs::write(&bat_path, script)
+            .map_err(|e| format!("Не удалось создать скрипт обновления: {e}"))?;
+
+        Command::new("cmd")
+            .args(["/C", "start", "", "/MIN", &bat_path.to_string_lossy()])
+            .spawn()
+            .map_err(|e| format!("Не удалось запустить скрипт обновления: {e}"))?;
+
+        app.exit(0);
+        return Ok(());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, download_url, asset_name);
+        Err("Авто-обновление пока поддерживается только на Windows".to_string())
     }
 }

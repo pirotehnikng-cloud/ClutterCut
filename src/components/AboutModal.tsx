@@ -1,15 +1,22 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
   Download,
   ExternalLink,
   RefreshCw,
+  Rocket,
   Sparkles,
   X,
 } from "lucide-react";
 import logoUrl from "../assets/logo.png";
-import { openExternalUrl, RELEASES_URL, REPO_URL } from "../api/tauri";
+import {
+  isTauriEnv,
+  openExternalUrl,
+  RELEASES_URL,
+  REPO_URL,
+  triggerAppUpdate,
+} from "../api/tauri";
 import type { UpdateCheckResult } from "../types";
 import { formatBytes } from "../utils/format";
 
@@ -37,6 +44,9 @@ export function AboutModal({
   onCheckUpdates,
   onClose,
 }: AboutModalProps) {
+  const [installing, setInstalling] = useState(false);
+  const [installError, setInstallError] = useState<string | null>(null);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -51,6 +61,17 @@ export function AboutModal({
   const setupAsset = updateInfo?.assets.find((a) =>
     a.name.toLowerCase().includes("setup.exe")
   );
+
+  const handleAutoInstall = async (url: string, name: string) => {
+    setInstalling(true);
+    setInstallError(null);
+    try {
+      await triggerAppUpdate(url, name);
+    } catch (err) {
+      setInstallError(err instanceof Error ? err.message : String(err));
+      setInstalling(false);
+    }
+  };
 
   return (
     <div
@@ -87,7 +108,8 @@ export function AboutModal({
               }}
             >
               Двухоконный визуальный сортировщик скриншотов, коротких видео,
-              мемов и дубликатов. Безопасно отправляет лишнее в Корзину Windows.
+              мемов, дубликатов и загрузок. Безопасно отправляет лишнее в Корзину
+              Windows.
             </p>
           </div>
         </div>
@@ -107,7 +129,7 @@ export function AboutModal({
               className="btn"
               style={{ padding: "5px 10px", fontSize: 12 }}
               onClick={onCheckUpdates}
-              disabled={updateStatus === "checking"}
+              disabled={updateStatus === "checking" || installing}
             >
               <RefreshCw
                 size={13}
@@ -155,23 +177,48 @@ export function AboutModal({
                 <pre className="release-notes">{updateInfo.notes}</pre>
               )}
 
+              {installError && (
+                <div className="update-msg err">
+                  <AlertCircle size={15} />
+                  <span>{installError}</span>
+                </div>
+              )}
+
               <div className="update-downloads">
-                {portableAsset && (
+                {isTauriEnv() && portableAsset && (
                   <button
                     type="button"
                     className="btn btn-primary"
-                    onClick={() => void openExternalUrl(portableAsset.downloadUrl)}
+                    disabled={installing}
+                    onClick={() =>
+                      void handleAutoInstall(
+                        portableAsset.downloadUrl,
+                        portableAsset.name
+                      )
+                    }
                   >
-                    <Download size={14} />
-                    Portable .exe ({formatBytes(portableAsset.sizeBytes)})
+                    {installing ? (
+                      <RefreshCw size={14} className="spin" />
+                    ) : (
+                      <Rocket size={14} />
+                    )}
+                    {installing
+                      ? "Скачиваю и обновляю..."
+                      : `Обновить Portable (${formatBytes(portableAsset.sizeBytes)})`}
                   </button>
                 )}
 
-                {setupAsset && (
+                {isTauriEnv() && setupAsset && (
                   <button
                     type="button"
                     className="btn btn-cyan"
-                    onClick={() => void openExternalUrl(setupAsset.downloadUrl)}
+                    disabled={installing}
+                    onClick={() =>
+                      void handleAutoInstall(
+                        setupAsset.downloadUrl,
+                        setupAsset.name
+                      )
+                    }
                   >
                     <Download size={14} />
                     Установщик ({formatBytes(setupAsset.sizeBytes)})

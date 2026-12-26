@@ -7,6 +7,7 @@ import type {
   BatchRenameResult,
   DetailedMoveResult,
   FolderOption,
+  ImageEditResult,
   MediaItem,
   MoveEntry,
   MoveResult,
@@ -14,6 +15,7 @@ import type {
   QuickFolder,
   RenameEntry,
   ScanResult,
+  ThumbResult,
   TrashResult,
   UpdateCheckResult,
 } from "../types";
@@ -273,6 +275,73 @@ export async function scanMediaFolders(
 export async function detectDocumentsOcr(paths: string[]): Promise<OcrMatch[]> {
   if (!isTauriEnv() || paths.length === 0) return [];
   return invoke<OcrMatch[]>("detect_documents_ocr", { paths });
+}
+
+export async function generateThumbnails(
+  paths: string[]
+): Promise<ThumbResult[]> {
+  if (!isTauriEnv() || paths.length === 0) return [];
+  return invoke<ThumbResult[]>("generate_thumbnails", { paths });
+}
+
+export async function rotateImage90(
+  path: string,
+  clockwise: boolean
+): Promise<ImageEditResult> {
+  if (!isTauriEnv()) {
+    return {
+      path,
+      width: 1920,
+      height: 1080,
+      sizeBytes: 1_840_000,
+      modifiedMs: Date.now(),
+    };
+  }
+  return invoke<ImageEditResult>("rotate_image_90", { path, clockwise });
+}
+
+export async function cropImageArea(
+  path: string,
+  x: number,
+  y: number,
+  width: number,
+  height: number
+): Promise<ImageEditResult> {
+  if (!isTauriEnv()) {
+    return {
+      path,
+      width,
+      height,
+      sizeBytes: 1_200_000,
+      modifiedMs: Date.now(),
+    };
+  }
+  return invoke<ImageEditResult>("crop_image_area", {
+    path,
+    x,
+    y,
+    width,
+    height,
+  });
+}
+
+export async function scanEmptyFolders(
+  paths: string[],
+  excludedFolders: string[]
+): Promise<string[]> {
+  if (!isTauriEnv()) return [];
+  return invoke<string[]>("scan_empty_folders", { paths, excludedFolders });
+}
+
+export async function triggerAppUpdate(
+  downloadUrl: string,
+  assetName: string
+): Promise<void> {
+  if (!isTauriEnv()) {
+    window.open(downloadUrl, "_blank", "noopener,noreferrer");
+    return;
+  }
+  return invoke<void>("trigger_app_update", { downloadUrl, assetName });
 }
 
 export async function sendToTrash(paths: string[]): Promise<TrashResult> {

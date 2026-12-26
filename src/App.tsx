@@ -3,7 +3,9 @@ import {
   autoOrganize,
   batchRenameFiles,
   checkForUpdates,
+  cropImageArea,
   detectDocumentsOcr,
+  generateThumbnails,
   getAppVersion,
   getDefaultFolders,
   loadAppSettings,
@@ -13,7 +15,9 @@ import {
   pickFolder,
   pickTargetFolder,
   renameFile,
+  rotateImage90,
   saveAppSettings,
+  scanEmptyFolders,
   scanMediaFolders,
   sendToTrash,
   undoMovedFiles,
@@ -21,8 +25,9 @@ import {
 import { AboutModal, type UpdateStatus } from "./components/AboutModal";
 import { AutoOrganizeModal } from "./components/AutoOrganizeModal";
 import { BatchRenameModal } from "./components/BatchRenameModal";
+import { EmptyFoldersModal } from "./components/EmptyFoldersModal";
 import { FocusTriageModal } from "./components/FocusTriageModal";
-import { MediaGrid } from "./components/MediaGrid";
+import { MediaGrid, type SmartRuleKey } from "./components/MediaGrid";
 import { PreviewPane } from "./components/PreviewPane";
 import { QuickFoldersModal } from "./components/QuickFoldersModal";
 import { SettingsModal } from "./components/SettingsModal";
@@ -109,6 +114,7 @@ export function App() {
   const scanGenRef = useRef(0);
 
   const [allItems, setAllItems] = useState<MediaItem[]>([]);
+  const [thumbMap, setThumbMap] = useState<Record<string, string>>({});
   const [scanDurationMs, setScanDurationMs] = useState(0);
   const [activeCategory, setActiveCategory] = useState<CategoryKey>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -125,9 +131,12 @@ export function App() {
   const [quickFoldersOpen, setQuickFoldersOpen] = useState(false);
   const [batchRenameOpen, setBatchRenameOpen] = useState(false);
   const [autoOrganizeOpen, setAutoOrganizeOpen] = useState(false);
+  const [emptyFoldersOpen, setEmptyFoldersOpen] = useState(false);
+  const [emptyFoldersList, setEmptyFoldersList] = useState<string[]>([]);
+  const [emptyFoldersLoading, setEmptyFoldersLoading] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
 
-  const [appVersion, setAppVersion] = useState("0.3.0");
+  const [appVersion, setAppVersion] = useState("0.4.0");
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -159,6 +168,7 @@ export function App() {
       const myGen = ++scanGenRef.current;
       setIsScanning(true);
       setIsOcrRunning(false);
+      setThumbMap({});
       try {
         const res = await scanMediaFolders(
           cfg.selectedFolders,
@@ -177,6 +187,38 @@ export function App() {
           `Найдено ${res.items.length} файл. (${formatBytes(res.stats.totalBytes)})`
         );
 
+        // Background disk thumbnail generation in chunks for heavy images
+        const thumbTargets = res.items
+          .filter(
+            (item) =>
+              item.mediaKind === "image" &&
+              item.sizeBytes >= 180 * 1024 &&
+              ["png", "jpg", "jpeg", "webp", "bmp"].includes(item.ext)
+          )
+          .map((i) => i.path);
+
+        if (thumbTargets.length > 0) {
+          void (async () => {
+            const CHUNK = 40;
+            for (let i = 0; i < thumbTargets.length; i += CHUNK) {
+              if (scanGenRef.current !== myGen) return;
+              const slice = thumbTargets.slice(i, i + CHUNK);
+              try {
+                const thumbs = await generateThumbnails(slice);
+                if (scanGenRef.current !== myGen || thumbs.length === 0) continue;
+                setThumbMap((prev) => {
+                  const next = { ...prev };
+                  for (const t of thumbs) next[t.path] = t.thumbPath;
+                  return next;
+                });
+              } catch {
+                // ignore thumbnail error
+              }
+            }
+          })();
+        }
+
+        // Background Windows OCR scan for potential documents/receipts
         if (cfg.enableOcr) {
           const ocrCandidates = res.items
             .filter(
@@ -678,6 +720,80 @@ export function App() {
     [applyRenamedEntries, showToast]
   );
 
+  const applyImageEdit = useCallback(
+    (
+      itemPath: string,
+      edited: { width: number; height: number; sizeBytes: number; modifiedMs: number },
+      msg: string
+    ) => {
+      setAllItems((prev) =>
+        prev.map((it) =>
+          it.path === itemPath
+            ? {
+                ...it,
+                width: edited.width,
+                height: edited.height,
+                sizeBytes: edited.sizeBytes,
+                modifiedMs: edited.modifiedMs,
+              }
+            : it
+        )
+      );
+      setThumbMap((prev) => {
+        const next = { ...prev };
+        delete next[itemPath];
+        return next;
+      });
+      void generateThumbnails([itemPath]).then((thumbs) => {
+        if (thumbs.length === 0) return;
+        setThumbMap((prev) => ({
+          ...prev,
+          [thumbs[0].path]: thumbs[0].thumbPath,
+        }));
+      });
+      showToast(msg);
+    },
+    [showToast]
+  );
+
+  const handleRotateImage = useCallback(
+    async (item: MediaItem, clockwise: boolean) => {
+      try {
+        const res = await rotateImage90(item.path, clockwise);
+        applyImageEdit(
+          item.path,
+          res,
+          `Повёрнуто (${res.width}×${res.height})`
+        );
+      } catch (err) {
+        showToast(String(err));
+      }
+    },
+    [applyImageEdit, showToast]
+  );
+
+  const handleCropImage = useCallback(
+    async (
+      item: MediaItem,
+      x: number,
+      y: number,
+      width: number,
+      height: number
+    ) => {
+      try {
+        const res = await cropImageArea(item.path, x, y, width, height);
+        applyImageEdit(
+          item.path,
+          res,
+          `Обрезано (${res.width}×${res.height})`
+        );
+      } catch (err) {
+        showToast(String(err));
+      }
+    },
+    [applyImageEdit, showToast]
+  );
+
   const handleAutoOrganize = useCallback(
     async (mode: "by_month" | "by_category") => {
       setAutoOrganizeOpen(false);
@@ -821,6 +937,72 @@ export function App() {
     }
   }, [filteredItems, showToast]);
 
+  const handleApplySmartRule = useCallback(
+    (rule: SmartRuleKey) => {
+      const now = Date.now();
+      const dayMs = 86400_000;
+      const picked = new Set<string>();
+      let bytes = 0;
+
+      for (const item of filteredItems) {
+        if (item.isDocumentLikely) continue;
+        const ageDays = item.modifiedMs > 0 ? (now - item.modifiedMs) / dayMs : 0;
+        const match =
+          (rule === "old_screenshots_30" &&
+            item.category === "screenshots" &&
+            ageDays >= 30) ||
+          (rule === "old_installers_14" &&
+            item.category === "installers" &&
+            ageDays >= 14) ||
+          (rule === "old_all_60" && ageDays >= 60);
+
+        if (match) {
+          picked.add(item.id);
+          bytes += item.sizeBytes;
+        }
+      }
+
+      setCheckedIds(picked);
+      if (picked.size > 0) {
+        showToast(
+          `Отмечено по правилу: ${picked.size} файл. (${formatBytes(bytes)})`
+        );
+      } else {
+        showToast("Подходящих файлов под это правило не найдено");
+      }
+    },
+    [filteredItems, showToast]
+  );
+
+  const runEmptyFoldersScan = useCallback(async () => {
+    setEmptyFoldersOpen(true);
+    setEmptyFoldersLoading(true);
+    try {
+      const list = await scanEmptyFolders(
+        settings.selectedFolders,
+        settings.excludedFolders
+      );
+      setEmptyFoldersList(list);
+    } catch (err) {
+      showToast(`Ошибка поиска пустых папок: ${String(err)}`);
+    } finally {
+      setEmptyFoldersLoading(false);
+    }
+  }, [settings.selectedFolders, settings.excludedFolders, showToast]);
+
+  const handleTrashEmptyFolders = useCallback(async () => {
+    if (emptyFoldersList.length === 0) return;
+    try {
+      const res = await sendToTrash(emptyFoldersList);
+      setEmptyFoldersList((prev) =>
+        prev.filter((p) => !res.trashedPaths.includes(p))
+      );
+      showToast(`Удалено пустых папок в корзину: ${res.trashedPaths.length}`);
+    } catch (err) {
+      showToast(`Ошибка удаления папок: ${String(err)}`);
+    }
+  }, [emptyFoldersList, showToast]);
+
   const handleKeepAndNext = useCallback(() => {
     if (filteredItems.length === 0) return;
     const nextIdx =
@@ -835,7 +1017,8 @@ export function App() {
       settingsOpen ||
       quickFoldersOpen ||
       batchRenameOpen ||
-      autoOrganizeOpen
+      autoOrganizeOpen ||
+      emptyFoldersOpen
     ) {
       return;
     }
@@ -895,6 +1078,7 @@ export function App() {
     quickFoldersOpen,
     batchRenameOpen,
     autoOrganizeOpen,
+    emptyFoldersOpen,
     filteredItems,
     activeIndex,
     activeItem,
@@ -946,6 +1130,7 @@ export function App() {
         rulesCount={
           settings.excludedFolders.length + settings.whitelistedPaths.length
         }
+        onOpenEmptyFolders={() => void runEmptyFoldersScan()}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenAbout={() => {
           setAboutOpen(true);
@@ -957,7 +1142,13 @@ export function App() {
 
       <MediaGrid
         items={filteredItems}
+        stats={stats}
+        thumbMap={thumbMap}
         activeCategory={activeCategory}
+        onSelectCategory={(cat) => {
+          setActiveCategory(cat);
+          setActiveId(null);
+        }}
         activeId={activeItem?.id ?? null}
         checkedIds={checkedIds}
         searchQuery={searchQuery}
@@ -981,6 +1172,7 @@ export function App() {
         }
         onClearChecks={() => setCheckedIds(new Set())}
         onSelectRedundantDuplicates={handleSelectRedundantDuplicates}
+        onApplySmartRule={handleApplySmartRule}
         onOpenBatchRename={() => {
           if (checkedItemsList.length > 0) setBatchRenameOpen(true);
         }}
@@ -1006,6 +1198,8 @@ export function App() {
         }}
         onCancelRename={() => setRenamingId(null)}
         onRenameItem={(it, newName) => void handleRenameSingle(it, newName)}
+        onRotateImage={(it, cw) => void handleRotateImage(it, cw)}
+        onCropImage={(it, x, y, w, h) => void handleCropImage(it, x, y, w, h)}
         onMoveToQuickFolder={handleMoveToQuickFolder}
         onOpenQuickFoldersConfig={() => setQuickFoldersOpen(true)}
         onTrashSingleOrChecked={() => {
@@ -1077,6 +1271,16 @@ export function App() {
           }
           onConfirm={(mode) => void handleAutoOrganize(mode)}
           onClose={() => setAutoOrganizeOpen(false)}
+        />
+      )}
+
+      {emptyFoldersOpen && (
+        <EmptyFoldersModal
+          folders={emptyFoldersList}
+          isScanning={emptyFoldersLoading}
+          onRescan={() => void runEmptyFoldersScan()}
+          onTrashAll={() => void handleTrashEmptyFolders()}
+          onClose={() => setEmptyFoldersOpen(false)}
         />
       )}
 
