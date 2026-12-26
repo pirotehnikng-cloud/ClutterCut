@@ -1628,11 +1628,13 @@ pub fn install_app_update(
 fn extract_version_group(stem: &str, ext: &str) -> Option<(String, Vec<u64>)> {
     let bytes = stem.as_bytes();
     let n = bytes.len();
-    let is_delim = |b: u8| matches!(b, b'-' | b'_' | b' ' | b'(' | b'[' | b'.' | b')' | b']');
+    let is_delim = |b: u8| matches!(b, b'-' | b'_' | b' ' | b'(' | b'[' | b')' | b']');
 
     let mut i = 0usize;
     while i < n {
-        let at_boundary = i == 0 || is_delim(bytes[i - 1]);
+        let at_boundary = i == 0
+            || is_delim(bytes[i - 1])
+            || (bytes[i - 1] == b'.' && (bytes[i] == b'v' || bytes[i] == b'V'));
         if !at_boundary {
             i += 1;
             continue;
@@ -1651,12 +1653,11 @@ fn extract_version_group(stem: &str, ext: &str) -> Option<(String, Vec<u64>)> {
         while j < n && (bytes[j].is_ascii_digit() || bytes[j] == b'.') {
             j += 1;
         }
-        // Trim trailing dots if any
         while j > num_start && bytes[j - 1] == b'.' {
             j -= 1;
         }
 
-        let end_boundary = j == n || is_delim(bytes[j]);
+        let end_boundary = j == n || is_delim(bytes[j]) || bytes[j] == b'.';
         if end_boundary {
             let ver_str = &stem[num_start..j];
             let parts: Vec<&str> = ver_str.split('.').collect();
@@ -1666,12 +1667,14 @@ fn extract_version_group(stem: &str, ext: &str) -> Option<(String, Vec<u64>)> {
                         && (2000..=2099).contains(&nums[0])
                         && (1..=12).contains(&nums[1])
                         && (1..=31).contains(&nums[2]);
-                    if !is_date {
-                        let prefix = stem[..i].to_lowercase();
-                        let suffix = stem[j..].to_lowercase();
-                        let group_key = format!("{prefix}<ver>{suffix}.{}", ext.to_lowercase());
-                        return Some((group_key, nums));
+                    if is_date {
+                        i = j;
+                        continue;
                     }
+                    let prefix = stem[..i].to_lowercase();
+                    let suffix = stem[j..].to_lowercase();
+                    let group_key = format!("{prefix}<ver>{suffix}.{}", ext.to_lowercase());
+                    return Some((group_key, nums));
                 }
             }
         }
