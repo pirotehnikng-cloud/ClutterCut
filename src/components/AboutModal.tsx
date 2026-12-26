@@ -17,6 +17,7 @@ import {
   REPO_URL,
   triggerAppUpdate,
 } from "../api/tauri";
+import { UI_TEXT, type Lang } from "../i18n";
 import type { UpdateCheckResult } from "../types";
 import { formatBytes } from "../utils/format";
 
@@ -28,6 +29,7 @@ export type UpdateStatus =
   | "error";
 
 interface AboutModalProps {
+  lang: Lang;
   currentVersion: string;
   updateStatus: UpdateStatus;
   updateInfo: UpdateCheckResult | null;
@@ -37,6 +39,7 @@ interface AboutModalProps {
 }
 
 export function AboutModal({
+  lang,
   currentVersion,
   updateStatus,
   updateInfo,
@@ -44,6 +47,8 @@ export function AboutModal({
   onCheckUpdates,
   onClose,
 }: AboutModalProps) {
+  const t = UI_TEXT[lang];
+  const isEn = lang === "en";
   const [installing, setInstalling] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
 
@@ -85,7 +90,7 @@ export function AboutModal({
           type="button"
           className="icon-btn-sm about-close"
           onClick={onClose}
-          title="Закрыть (Esc)"
+          title={t.closeEsc}
         >
           <X size={18} />
         </button>
@@ -102,14 +107,14 @@ export function AboutModal({
             <p
               style={{
                 margin: "5px 0 0",
-                color: "#94a3b8",
+                color: "var(--text-muted)",
                 fontSize: 12.5,
                 lineHeight: 1.45,
               }}
             >
-              Двухоконный визуальный сортировщик скриншотов, коротких видео,
-              мемов, дубликатов и загрузок. Безопасно отправляет лишнее в Корзину
-              Windows.
+              {isEn
+                ? "Visual dual-pane media & downloads organizer for screenshots, short clips, memes, duplicates, and old packages."
+                : "Двухоконный визуальный сортировщик скриншотов, коротких видео, мемов, дубликатов и загрузок. Безопасно отправляет лишнее в Корзину Windows."}
             </p>
           </div>
         </div>
@@ -122,7 +127,7 @@ export function AboutModal({
         <div className="update-box">
           <div className="update-box-header">
             <span style={{ fontWeight: 600, fontSize: 13 }}>
-              Обновления программы
+              {isEn ? "Updates" : "Обновления программы"}
             </span>
             <button
               type="button"
@@ -136,20 +141,28 @@ export function AboutModal({
                 className={updateStatus === "checking" ? "spin" : ""}
               />
               {updateStatus === "checking"
-                ? "Проверяю..."
+                ? isEn
+                  ? "Checking..."
+                  : "Проверяю..."
+                : isEn
+                ? "Check for updates"
                 : "Проверить обновления"}
             </button>
           </div>
 
           {updateStatus === "idle" && (
             <div className="update-msg muted">
-              Проверка идёт через официальный релиз на GitHub.
+              {isEn
+                ? "Checks official GitHub Releases."
+                : "Проверка идёт через официальный релиз на GitHub."}
             </div>
           )}
 
           {updateStatus === "checking" && (
             <div className="update-msg muted">
-              Запрашиваю последний релиз ClutterCut на GitHub...
+              {isEn
+                ? "Fetching latest ClutterCut release from GitHub..."
+                : "Запрашиваю последний релиз ClutterCut на GitHub..."}
             </div>
           )}
 
@@ -157,7 +170,7 @@ export function AboutModal({
             <div className="update-msg ok">
               <CheckCircle2 size={16} />
               <span>
-                У вас установлена последняя версия (
+                {isEn ? "You are on the latest version" : "У вас установлена последняя версия"} (
                 <strong>v{updateInfo?.latestVersion ?? currentVersion}</strong>).
               </span>
             </div>
@@ -168,7 +181,7 @@ export function AboutModal({
               <div className="update-msg new">
                 <Sparkles size={16} />
                 <span>
-                  Доступна новая версия{" "}
+                  {isEn ? "New version available:" : "Доступна новая версия"}{" "}
                   <strong>v{updateInfo.latestVersion}</strong>!
                 </span>
               </div>
@@ -203,8 +216,10 @@ export function AboutModal({
                       <Rocket size={14} />
                     )}
                     {installing
-                      ? "Скачиваю и обновляю..."
-                      : `Обновить Portable (${formatBytes(portableAsset.sizeBytes)})`}
+                      ? isEn
+                        ? "Updating..."
+                        : "Обновляю..."
+                      : `${isEn ? "Update Portable" : "Обновить Portable"} (${formatBytes(portableAsset.sizeBytes, lang)})`}
                   </button>
                 )}
 
@@ -221,7 +236,7 @@ export function AboutModal({
                     }
                   >
                     <Download size={14} />
-                    Установщик ({formatBytes(setupAsset.sizeBytes)})
+                    {isEn ? "Installer" : "Установщик"} ({formatBytes(setupAsset.sizeBytes, lang)})
                   </button>
                 )}
 
@@ -231,7 +246,7 @@ export function AboutModal({
                   onClick={() => void openExternalUrl(updateInfo.releaseUrl)}
                 >
                   <ExternalLink size={14} />
-                  Страница релиза
+                  {isEn ? "Release page" : "Страница релиза"}
                 </button>
               </div>
             </div>
@@ -241,7 +256,7 @@ export function AboutModal({
             <div className="update-msg err">
               <AlertCircle size={16} />
               <span>
-                Не удалось проверить обновления
+                {isEn ? "Failed to check updates" : "Не удалось проверить обновления"}
                 {updateError ? `: ${updateError}` : "."}
               </span>
             </div>
@@ -255,7 +270,7 @@ export function AboutModal({
             onClick={() => void openExternalUrl(REPO_URL)}
           >
             <ExternalLink size={14} />
-            GitHub репозиторий
+            GitHub
           </button>
 
           <button
@@ -264,7 +279,7 @@ export function AboutModal({
             onClick={() => void openExternalUrl(RELEASES_URL)}
           >
             <Download size={14} />
-            Все релизы
+            {isEn ? "All releases" : "Все релизы"}
           </button>
         </div>
       </div>

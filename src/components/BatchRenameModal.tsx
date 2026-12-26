@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { Sparkles, Type, X } from "lucide-react";
+import { UI_TEXT, type Lang } from "../i18n";
 import type { MediaItem } from "../types";
 
 interface BatchRenameModalProps {
+  lang: Lang;
   items: MediaItem[];
   onApply: (entries: Array<{ oldPath: string; newName: string }>) => void;
   onClose: () => void;
@@ -11,10 +13,7 @@ interface BatchRenameModalProps {
 function splitName(fileName: string): { stem: string; ext: string } {
   const dot = fileName.lastIndexOf(".");
   if (dot <= 0) return { stem: fileName, ext: "" };
-  return {
-    stem: fileName.slice(0, dot),
-    ext: fileName.slice(dot),
-  };
+  return { stem: fileName.slice(0, dot), ext: fileName.slice(dot) };
 }
 
 function formatIsoDate(ms: number): string {
@@ -34,10 +33,13 @@ function cleanStem(stem: string): string {
 }
 
 export function BatchRenameModal({
+  lang,
   items,
   onApply,
   onClose,
 }: BatchRenameModalProps) {
+  const t = UI_TEXT[lang];
+  const isEn = lang === "en";
   const [template, setTemplate] = useState("{date}_{orig}");
   const [startNum, setStartNum] = useState(1);
   const [cleanNoise, setCleanNoise] = useState(true);
@@ -75,13 +77,23 @@ export function BatchRenameModal({
       }
       used.add(candidate.toLowerCase());
 
-      return {
-        oldPath: item.path,
-        oldName: item.name,
-        newName: candidate,
-      };
+      return { oldPath: item.path, oldName: item.name, newName: candidate };
     });
   }, [items, template, startNum, cleanNoise]);
+
+  const presets = isEn
+    ? [
+        { label: "Date + name", val: "{date}_{orig}" },
+        { label: "Receipt_001", val: "Receipt_{n}" },
+        { label: "Screen_Date_001", val: "Screen_{date}_{n}" },
+        { label: "Clean name only", val: "{orig}" },
+      ]
+    : [
+        { label: "Дата + имя", val: "{date}_{orig}" },
+        { label: "Чек_001", val: "Чек_{n}" },
+        { label: "Скрин_Дата_001", val: "Скрин_{date}_{n}" },
+        { label: "Только чистка имён", val: "{orig}" },
+      ];
 
   return (
     <div
@@ -95,18 +107,18 @@ export function BatchRenameModal({
           type="button"
           className="icon-btn-sm about-close"
           onClick={onClose}
-          title="Закрыть (Esc)"
+          title={t.closeEsc}
         >
           <X size={18} />
         </button>
 
         <div>
           <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
-            Переименование файлов ({items.length} шт.)
+            {isEn ? `Batch rename (${items.length})` : `Переименование файлов (${items.length} шт.)`}
           </h2>
-          <p style={{ margin: "4px 0 0", fontSize: 12, color: "#94a3b8" }}>
-            Токены: <code>{"{orig}"}</code> — имя, <code>{"{date}"}</code> —
-            дата файла, <code>{"{n}"}</code> — счётчик (001, 002...).
+          <p style={{ margin: "4px 0 0", fontSize: 12, color: "var(--text-muted)" }}>
+            {isEn ? "Tokens:" : "Токены:"} <code>{"{orig}"}</code>, <code>{"{date}"}</code>,{" "}
+            <code>{"{n}"}</code>
           </p>
         </div>
 
@@ -117,7 +129,6 @@ export function BatchRenameModal({
               style={{ paddingLeft: 10, flex: 1 }}
               value={template}
               onChange={(e) => setTemplate(e.target.value)}
-              placeholder="Шаблон имени..."
             />
             <input
               type="number"
@@ -126,17 +137,11 @@ export function BatchRenameModal({
               style={{ width: 76 }}
               value={startNum}
               onChange={(e) => setStartNum(Math.max(1, Number(e.target.value) || 1))}
-              title="Начальный номер {n}"
             />
           </div>
 
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-            {[
-              { label: "Дата + имя", val: "{date}_{orig}" },
-              { label: "Чек_001", val: "Чек_{n}" },
-              { label: "Скрин_Дата_001", val: "Скрин_{date}_{n}" },
-              { label: "Только чистка имён", val: "{orig}" },
-            ].map((p) => (
+            {presets.map((p) => (
               <button
                 key={p.val}
                 type="button"
@@ -151,8 +156,10 @@ export function BatchRenameModal({
           </div>
 
           <label className="settings-toggle" style={{ marginTop: 2 }}>
-            <span style={{ fontSize: 12, color: "#cbd5e1" }}>
-              Убирать хвосты вроде «(1)», «- copy», «копия»
+            <span style={{ fontSize: 12 }}>
+              {isEn
+                ? "Strip trailing «(1)», «- copy», duplicates noise"
+                : "Убирать хвосты вроде «(1)», «- copy», «копия»"}
             </span>
             <input
               type="checkbox"
@@ -168,41 +175,31 @@ export function BatchRenameModal({
               <span className="settings-path" title={row.oldName}>
                 {row.oldName}
               </span>
-              <span style={{ color: "#64748b" }}>→</span>
+              <span style={{ color: "var(--text-dim)" }}>→</span>
               <span
                 className="settings-path"
-                style={{ color: "#38bdf8", fontWeight: 600 }}
+                style={{ color: "var(--cyan)", fontWeight: 600 }}
                 title={row.newName}
               >
                 {row.newName}
               </span>
             </div>
           ))}
-          {previewRows.length > 60 && (
-            <div style={{ fontSize: 11.5, color: "#64748b", padding: 4 }}>
-              ...и ещё {previewRows.length - 60} файл.
-            </div>
-          )}
         </div>
 
         <div className="about-footer">
           <button type="button" className="btn" onClick={onClose}>
-            Отмена
+            {t.cancel}
           </button>
           <button
             type="button"
             className="btn btn-primary"
             onClick={() =>
-              onApply(
-                previewRows.map((r) => ({
-                  oldPath: r.oldPath,
-                  newName: r.newName,
-                }))
-              )
+              onApply(previewRows.map((r) => ({ oldPath: r.oldPath, newName: r.newName })))
             }
           >
             <Type size={14} />
-            Переименовать ({previewRows.length})
+            {t.renameBtn} ({previewRows.length})
           </button>
         </div>
       </div>

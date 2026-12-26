@@ -13,6 +13,7 @@ import {
   getSuggestedQuickFolders,
   pickFolder,
 } from "../api/tauri";
+import { UI_TEXT, type Lang } from "../i18n";
 import type { QuickColor, QuickFolder } from "../types";
 
 const COLORS: Array<{ key: QuickColor; hex: string }> = [
@@ -25,16 +26,20 @@ const COLORS: Array<{ key: QuickColor; hex: string }> = [
 ];
 
 interface QuickFoldersModalProps {
+  lang: Lang;
   quickFolders: QuickFolder[];
   onSave: (folders: QuickFolder[]) => void;
   onClose: () => void;
 }
 
 export function QuickFoldersModal({
+  lang,
   quickFolders,
   onSave,
   onClose,
 }: QuickFoldersModalProps) {
+  const t = UI_TEXT[lang];
+  const isEn = lang === "en";
   const [list, setList] = useState<QuickFolder[]>(quickFolders);
   const [newLabel, setNewLabel] = useState("");
   const [newColor, setNewColor] = useState<QuickColor>("amber");
@@ -50,18 +55,13 @@ export function QuickFoldersModal({
 
   const handlePickExisting = async () => {
     setErrorMsg(null);
-    const chosen = await pickFolder("Выберите существующую папку");
+    const chosen = await pickFolder(isEn ? "Select existing folder" : "Выберите существующую папку");
     if (!chosen) return;
-    const fallbackLabel = chosen.split(/[\\/]/).filter(Boolean).pop() || "Папка";
+    const fallbackLabel = chosen.split(/[\\/]/).filter(Boolean).pop() || (isEn ? "Folder" : "Папка");
     const label = newLabel.trim() || fallbackLabel;
     const updated: QuickFolder[] = [
       ...list,
-      {
-        id: `qf-${Date.now()}`,
-        label,
-        path: chosen,
-        color: newColor,
-      },
+      { id: `qf-${Date.now()}`, label, path: chosen, color: newColor },
     ].slice(0, 6);
     setList(updated);
     onSave(updated);
@@ -72,21 +72,16 @@ export function QuickFoldersModal({
     setErrorMsg(null);
     const label = newLabel.trim();
     if (!label) {
-      setErrorMsg("Сначала введите название папки (например: Мемы)");
+      setErrorMsg(isEn ? "Enter folder name first (e.g. Memes)" : "Сначала введите название папки (например: Мемы)");
       return;
     }
-    const parent = await pickFolder(`Где создать папку «${label}»?`);
+    const parent = await pickFolder(isEn ? `Where to create «${label}»?` : `Где создать папку «${label}»?`);
     if (!parent) return;
     try {
       const createdPath = await createFolderAt(parent, label);
       const updated: QuickFolder[] = [
         ...list,
-        {
-          id: `qf-${Date.now()}`,
-          label,
-          path: createdPath,
-          color: newColor,
-        },
+        { id: `qf-${Date.now()}`, label, path: createdPath, color: newColor },
       ].slice(0, 6);
       setList(updated);
       onSave(updated);
@@ -98,9 +93,11 @@ export function QuickFoldersModal({
 
   const handleAddPresetPack = async () => {
     setErrorMsg(null);
-    const suggested = await getSuggestedQuickFolders();
+    const suggested = await getSuggestedQuickFolders(lang);
     const baseParent = await pickFolder(
-      "Выберите папку, где создать набор (или Отмена для папок по умолчанию)"
+      isEn
+        ? "Pick base folder for preset folders (or Cancel for default Pictures/Documents)"
+        : "Выберите папку для стартового набора (или Отмена для папок по умолчанию)"
     );
     try {
       const created: QuickFolder[] = [];
@@ -137,7 +134,7 @@ export function QuickFoldersModal({
   };
 
   const handlePickPathForExistingSlot = async (idx: number) => {
-    const chosen = await pickFolder("Выберите новую папку для этого слота");
+    const chosen = await pickFolder(isEn ? "Select folder for slot" : "Выберите новую папку для этого слота");
     if (!chosen) return;
     handleUpdateItem(idx, { path: chosen });
   };
@@ -171,26 +168,28 @@ export function QuickFoldersModal({
           type="button"
           className="icon-btn-sm about-close"
           onClick={onClose}
-          title="Закрыть (Esc)"
+          title={t.closeEsc}
         >
           <X size={18} />
         </button>
 
         <div>
           <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
-            Быстрые папки (клавиши 1–6 и Drag & Drop)
+            {isEn ? "Quick Folders (keys 1–6 & Drag-and-Drop)" : "Быстрые папки (клавиши 1–6 и Drag & Drop)"}
           </h2>
-          <p style={{ margin: "4px 0 0", fontSize: 12, color: "#94a3b8" }}>
-            Выбирайте готовые папки на диске или создавайте новые — потом просто
-            жми цифру 1–6 или перетаскивай файлы на кнопку.
+          <p style={{ margin: "4px 0 0", fontSize: 12, color: "var(--text-muted)" }}>
+            {isEn
+              ? "Pick existing folders on disk or create new ones — then press 1–6 or drag cards directly onto a button."
+              : "Выбирайте готовые папки на диске или создавайте новые — потом просто жми цифру 1–6 или перетаскивай файлы на кнопку."}
           </p>
         </div>
 
         {list.length === 0 && (
           <div className="update-box">
-            <div style={{ fontSize: 12.5, color: "#cbd5e1" }}>
-              Пока нет закреплённых папок. Можете сразу создать стартовый набор:
-              <strong> Мемы, Чеки и документы, Работа, Личные фото</strong>.
+            <div style={{ fontSize: 12.5 }}>
+              {isEn
+                ? "No pinned quick folders yet. Create the starter pack in 1 click: Memes, Receipts & Docs, Work, Personal Photos."
+                : "Пока нет закреплённых папок. Можете сразу создать стартовый набор: Мемы, Чеки и документы, Работа, Личные фото."}
             </div>
             <button
               type="button"
@@ -198,7 +197,7 @@ export function QuickFoldersModal({
               onClick={() => void handleAddPresetPack()}
             >
               <Sparkles size={14} />
-              Создать стартовый набор (4 папки)
+              {isEn ? "Create starter pack (4 folders)" : "Создать стартовый набор (4 папки)"}
             </button>
           </div>
         )}
@@ -208,7 +207,6 @@ export function QuickFoldersModal({
             {list.map((qf, idx) => (
               <div key={qf.id} className="qf-editor-row">
                 <span className={`qf-num qf-c-${qf.color}`}>{idx + 1}</span>
-
                 <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 4 }}>
                   <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
                     <input
@@ -224,7 +222,6 @@ export function QuickFoldersModal({
                           className={`color-dot ${qf.color === c.key ? "active" : ""}`}
                           style={{ background: c.hex }}
                           onClick={() => handleUpdateItem(idx, { color: c.key })}
-                          title={c.key}
                         />
                       ))}
                     </div>
@@ -233,13 +230,11 @@ export function QuickFoldersModal({
                     {qf.path}
                   </div>
                 </div>
-
                 <div style={{ display: "flex", gap: 2 }}>
                   <button
                     type="button"
                     className="icon-btn-sm"
                     onClick={() => void handlePickPathForExistingSlot(idx)}
-                    title="Изменить путь"
                   >
                     <FolderOpen size={14} />
                   </button>
@@ -248,7 +243,6 @@ export function QuickFoldersModal({
                     className="icon-btn-sm"
                     onClick={() => handleMoveSlot(idx, -1)}
                     disabled={idx === 0}
-                    title="Выше"
                   >
                     <ArrowUp size={14} />
                   </button>
@@ -257,7 +251,6 @@ export function QuickFoldersModal({
                     className="icon-btn-sm"
                     onClick={() => handleMoveSlot(idx, 1)}
                     disabled={idx === list.length - 1}
-                    title="Ниже"
                   >
                     <ArrowDown size={14} />
                   </button>
@@ -265,7 +258,6 @@ export function QuickFoldersModal({
                     type="button"
                     className="icon-btn-sm"
                     onClick={() => handleDeleteSlot(idx)}
-                    title="Удалить слот"
                   >
                     <Trash2 size={14} />
                   </button>
@@ -278,13 +270,13 @@ export function QuickFoldersModal({
         {list.length < 6 && (
           <div className="update-box">
             <div style={{ fontWeight: 600, fontSize: 12.5 }}>
-              Добавить слот #{list.length + 1} (макс. 6)
+              {isEn ? `Add slot #${list.length + 1} (max 6)` : `Добавить слот #${list.length + 1} (макс. 6)`}
             </div>
             <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
               <input
                 className="search-input"
                 style={{ paddingLeft: 10 }}
-                placeholder="Название кнопки (например: Чеки, Мемы, Работа)"
+                placeholder={isEn ? "Button label (e.g. Memes, Docs, Work)" : "Название кнопки (например: Чеки, Мемы, Работа)"}
                 value={newLabel}
                 onChange={(e) => setNewLabel(e.target.value)}
               />
@@ -312,7 +304,7 @@ export function QuickFoldersModal({
                 onClick={() => void handlePickExisting()}
               >
                 <FolderOpen size={14} />
-                Выбрать готовую папку...
+                {isEn ? "Pick existing folder..." : "Выбрать готовую папку..."}
               </button>
               <button
                 type="button"
@@ -320,7 +312,7 @@ export function QuickFoldersModal({
                 onClick={() => void handleCreateNew()}
               >
                 <FolderPlus size={14} />
-                Создать новую папку...
+                {isEn ? "Create new folder..." : "Создать новую папку..."}
               </button>
             </div>
           </div>

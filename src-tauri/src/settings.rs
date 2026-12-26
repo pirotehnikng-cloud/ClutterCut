@@ -23,6 +23,10 @@ pub struct AppSettings {
     pub include_packages: bool,
     pub enable_ocr: bool,
     pub sort_key: String,
+    pub language: String,
+    pub theme: String,
+    pub card_size: String,
+    pub preview_width: u32,
 }
 
 impl Default for AppSettings {
@@ -37,6 +41,10 @@ impl Default for AppSettings {
             include_packages: true,
             enable_ocr: true,
             sort_key: "newest".to_string(),
+            language: "ru".to_string(),
+            theme: "dark".to_string(),
+            card_size: "m".to_string(),
+            preview_width: 440,
         }
     }
 }
@@ -57,17 +65,17 @@ pub fn load_settings() -> AppSettings {
 
 pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
     let Some(path) = settings_path() else {
-        return Err("Не удалось определить папку конфигурации".to_string());
+        return Err("Failed to locate config directory".to_string());
     };
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Ошибка создания папки настроек: {e}"))?;
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
     }
     let json = serde_json::to_string_pretty(settings)
-        .map_err(|e| format!("Ошибка сериализации настроек: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Ошибка записи настроек: {e}"))
+        .map_err(|e| format!("Failed to serialize settings: {e}"))?;
+    fs::write(&path, json).map_err(|e| format!("Failed to write settings: {e}"))
 }
 
-pub fn get_suggested_quick_folders() -> Vec<QuickFolder> {
+pub fn get_suggested_quick_folders(lang: &str) -> Vec<QuickFolder> {
     let pics = dirs::picture_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."));
@@ -75,37 +83,36 @@ pub fn get_suggested_quick_folders() -> Vec<QuickFolder> {
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."));
 
+    let is_en = lang == "en";
+    let labels = if is_en {
+        ("Memes", "Receipts & Docs", "Work", "Personal Photos")
+    } else {
+        ("Мемы", "Чеки и документы", "Работа", "Личные фото")
+    };
+
     vec![
         QuickFolder {
             id: "preset-memes".to_string(),
-            label: "Мемы".to_string(),
-            path: pics.join("ClutterCut").join("Мемы").to_string_lossy().to_string(),
+            label: labels.0.to_string(),
+            path: pics.join("ClutterCut").join(labels.0).to_string_lossy().to_string(),
             color: "amber".to_string(),
         },
         QuickFolder {
             id: "preset-docs".to_string(),
-            label: "Чеки и документы".to_string(),
-            path: docs
-                .join("ClutterCut")
-                .join("Чеки и документы")
-                .to_string_lossy()
-                .to_string(),
+            label: labels.1.to_string(),
+            path: docs.join("ClutterCut").join(labels.1).to_string_lossy().to_string(),
             color: "teal".to_string(),
         },
         QuickFolder {
             id: "preset-work".to_string(),
-            label: "Работа".to_string(),
-            path: docs.join("ClutterCut").join("Работа").to_string_lossy().to_string(),
+            label: labels.2.to_string(),
+            path: docs.join("ClutterCut").join(labels.2).to_string_lossy().to_string(),
             color: "sky".to_string(),
         },
         QuickFolder {
             id: "preset-personal".to_string(),
-            label: "Личные фото".to_string(),
-            path: pics
-                .join("ClutterCut")
-                .join("Личные фото")
-                .to_string_lossy()
-                .to_string(),
+            label: labels.3.to_string(),
+            path: pics.join("ClutterCut").join(labels.3).to_string_lossy().to_string(),
             color: "rose".to_string(),
         },
     ]
@@ -114,16 +121,16 @@ pub fn get_suggested_quick_folders() -> Vec<QuickFolder> {
 pub fn create_folder_at(parent_dir: &str, folder_name: &str) -> Result<String, String> {
     let trimmed_name = folder_name.trim();
     if trimmed_name.is_empty() {
-        return Err("Имя папки не может быть пустым".to_string());
+        return Err("Folder name cannot be empty".to_string());
     }
     if trimmed_name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
-        return Err("Имя папки содержит недопустимые символы".to_string());
+        return Err("Folder name contains invalid characters".to_string());
     }
     let full = if parent_dir.trim().is_empty() {
         PathBuf::from(trimmed_name)
     } else {
         PathBuf::from(parent_dir.trim()).join(trimmed_name)
     };
-    fs::create_dir_all(&full).map_err(|e| format!("Не удалось создать папку: {e}"))?;
+    fs::create_dir_all(&full).map_err(|e| format!("Failed to create folder: {e}"))?;
     Ok(full.to_string_lossy().to_string())
 }

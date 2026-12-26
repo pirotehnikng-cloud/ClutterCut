@@ -1,13 +1,16 @@
+import type { Lang } from "../i18n";
 import type { CategoryKey, ScanStats } from "../types";
-import { formatBytes } from "../utils/format";
+import { formatBytes, getCategoryMeta } from "../utils/format";
 
 interface DiskBarProps {
+  lang: Lang;
   stats: ScanStats | null;
   activeCategory: CategoryKey;
   onSelectCategory: (cat: CategoryKey) => void;
 }
 
 export function DiskBar({
+  lang,
   stats,
   activeCategory,
   onSelectCategory,
@@ -22,37 +25,42 @@ export function DiskBar({
   }> = [
     {
       key: "installers",
-      label: "Установщики/архивы",
+      label: getCategoryMeta("installers", lang).label,
       bytes: stats.installersBytes,
       color: "#ec4899",
     },
     {
       key: "short_videos",
-      label: "Короткие видео",
+      label: getCategoryMeta("short_videos", lang).label,
       bytes: stats.shortVideosBytes,
       color: "#a78bfa",
     },
     {
       key: "screenshots",
-      label: "Скриншоты",
+      label: getCategoryMeta("screenshots", lang).label,
       bytes: stats.screenshotsBytes,
       color: "#38bdf8",
     },
     {
       key: "memes_web",
-      label: "Мемы/веб",
+      label: getCategoryMeta("memes_web", lang).label,
       bytes: stats.memesWebBytes,
       color: "#fbbf24",
     },
     {
+      key: "broken_temp",
+      label: getCategoryMeta("broken_temp", lang).label,
+      bytes: stats.brokenTempBytes,
+      color: "#f87171",
+    },
+    {
       key: "other_media",
-      label: "Прочие медиа",
+      label: getCategoryMeta("other_media", lang).label,
       bytes: stats.otherMediaBytes,
       color: "#64748b",
     },
   ];
   const segments = rawSegments.filter((s) => s.bytes > 0);
-
   if (segments.length === 0) return null;
 
   return (
@@ -66,7 +74,7 @@ export function DiskBar({
               type="button"
               className={`disk-bar-seg ${activeCategory === seg.key ? "active" : ""}`}
               style={{ width: `${pct}%`, background: seg.color }}
-              title={`${seg.label}: ${formatBytes(seg.bytes)} (${Math.round((seg.bytes / stats.totalBytes) * 100)}%)`}
+              title={`${seg.label}: ${formatBytes(seg.bytes, lang)} (${Math.round((seg.bytes / stats.totalBytes) * 100)}%)`}
               onClick={() => onSelectCategory(seg.key)}
             />
           );
@@ -82,7 +90,7 @@ export function DiskBar({
           >
             <span className="disk-dot" style={{ background: seg.color }} />
             <span>{seg.label}</span>
-            <strong style={{ color: "#e2e8f0" }}>{formatBytes(seg.bytes)}</strong>
+            <strong>{formatBytes(seg.bytes, lang)}</strong>
           </button>
         ))}
       </div>

@@ -1,7 +1,9 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import type { Lang } from "../i18n";
 import type {
   AppSettings,
   BatchRenameResult,
@@ -10,11 +12,12 @@ import type {
   ImageEditResult,
   MediaItem,
   MoveEntry,
-  MoveResult,
   OcrMatch,
   QuickFolder,
   RenameEntry,
+  ScanProgress,
   ScanResult,
+  ThumbCacheStats,
   ThumbResult,
   TrashResult,
   UpdateCheckResult,
@@ -24,7 +27,7 @@ export const REPO_URL = "https://github.com/pirotehnikng-cloud/ClutterCut";
 export const RELEASES_URL = `${REPO_URL}/releases`;
 const LATEST_RELEASE_API =
   "https://api.github.com/repos/pirotehnikng-cloud/ClutterCut/releases/latest";
-const SETTINGS_STORAGE_KEY = "cluttercut_demo_settings_v2";
+const SETTINGS_STORAGE_KEY = "cluttercut_demo_settings_v3";
 
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -45,34 +48,16 @@ const DEFAULT_SETTINGS: AppSettings = {
   includePackages: true,
   enableOcr: true,
   sortKey: "newest",
+  language: "ru",
+  theme: "dark",
+  cardSize: "m",
+  previewWidth: 440,
 };
 
 const DEMO_FOLDERS: FolderOption[] = [
-  {
-    id: "downloads",
-    label: "Загрузки (Downloads)",
-    path: "C:\\Users\\Demo\\Downloads",
-    defaultSelected: true,
-  },
-  {
-    id: "desktop",
-    label: "Рабочий стол",
-    path: "C:\\Users\\Demo\\Desktop",
-    defaultSelected: true,
-  },
-  {
-    id: "screenshots",
-    label: "Снимки экрана (Screenshots)",
-    path: "C:\\Users\\Demo\\Pictures\\Screenshots",
-    defaultSelected: true,
-  },
-];
-
-const DEMO_SUGGESTED_QUICK: QuickFolder[] = [
-  { id: "preset-memes", label: "Мемы", path: "C:\\Users\\Demo\\Pictures\\ClutterCut\\Мемы", color: "amber" },
-  { id: "preset-docs", label: "Чеки и документы", path: "C:\\Users\\Demo\\Documents\\ClutterCut\\Чеки и документы", color: "teal" },
-  { id: "preset-work", label: "Работа", path: "C:\\Users\\Demo\\Documents\\ClutterCut\\Работа", color: "sky" },
-  { id: "preset-personal", label: "Личные фото", path: "C:\\Users\\Demo\\Pictures\\ClutterCut\\Личные фото", color: "rose" },
+  { id: "downloads", label: "Downloads", path: "C:\\Users\\Demo\\Downloads", defaultSelected: true },
+  { id: "desktop", label: "Desktop", path: "C:\\Users\\Demo\\Desktop", defaultSelected: true },
+  { id: "screenshots", label: "Screenshots", path: "C:\\Users\\Demo\\Pictures\\Screenshots", defaultSelected: true },
 ];
 
 function makeSvgDataUrl(title: string, bg1: string, bg2: string): string {
@@ -88,12 +73,12 @@ const DEMO_ITEMS: MediaItem[] = [
   {
     id: "demo-1",
     name: "Screenshot_2026-12-24_1842.png",
-    path: makeSvgDataUrl("Скриншот экрана 1920×1080", "#0ea5e9", "#312e81"),
+    path: makeSvgDataUrl("Screenshot 1920×1080", "#0ea5e9", "#312e81"),
     folderName: "Screenshots",
     ext: "png",
     mediaKind: "image",
     category: "screenshots",
-    reason: "Экранное разрешение 1920×1080",
+    reason: "1920×1080",
     sizeBytes: 1_840_000,
     modifiedMs: Date.now() - 2 * 86400_000,
     width: 1920,
@@ -105,17 +90,17 @@ const DEMO_ITEMS: MediaItem[] = [
     isOld: false,
     isLarge: false,
     isDocumentLikely: true,
-    ocrHint: "Похоже на документ (найдено: «счёт»)",
+    ocrHint: "Document / Receipt (OCR)",
   },
   {
     id: "demo-2",
     name: "photo_2026-11-02_meme.webp",
-    path: makeSvgDataUrl("Мем из Telegram (.webp)", "#f59e0b", "#be123c"),
+    path: makeSvgDataUrl("Telegram Meme (.webp)", "#f59e0b", "#be123c"),
     folderName: "Telegram Desktop",
     ext: "webp",
     mediaKind: "image",
     category: "memes_web",
-    reason: "Веб-формат .webp",
+    reason: ".webp",
     sizeBytes: 245_000,
     modifiedMs: Date.now() - 18 * 86400_000,
     width: 800,
@@ -130,12 +115,12 @@ const DEMO_ITEMS: MediaItem[] = [
   {
     id: "demo-3",
     name: "photo_2026-11-02_meme (1).webp",
-    path: makeSvgDataUrl("Копия мема (.webp)", "#f59e0b", "#be123c"),
+    path: makeSvgDataUrl("Meme Copy (.webp)", "#f59e0b", "#be123c"),
     folderName: "Downloads",
     ext: "webp",
     mediaKind: "image",
     category: "memes_web",
-    reason: "Веб-формат .webp",
+    reason: ".webp",
     sizeBytes: 245_000,
     modifiedMs: Date.now() - 10 * 86400_000,
     width: 800,
@@ -155,7 +140,7 @@ const DEMO_ITEMS: MediaItem[] = [
     ext: "exe",
     mediaKind: "package",
     category: "installers",
-    reason: "Установщик программы (.exe)",
+    reason: "Installer (.exe)",
     sizeBytes: 94_500_000,
     modifiedMs: Date.now() - 110 * 86400_000,
     width: null,
@@ -167,25 +152,66 @@ const DEMO_ITEMS: MediaItem[] = [
     isOld: true,
     isLarge: true,
   },
+  {
+    id: "demo-5",
+    name: "Unconfirmed 48291.crdownload",
+    path: "C:\\Users\\Demo\\Downloads\\Unconfirmed 48291.crdownload",
+    folderName: "Downloads",
+    ext: "crdownload",
+    mediaKind: "broken",
+    category: "broken_temp",
+    reason: "Incomplete (.crdownload)",
+    sizeBytes: 12_400_000,
+    modifiedMs: Date.now() - 5 * 86400_000,
+    width: null,
+    height: null,
+    durationSecs: null,
+    isDuplicate: false,
+    isSimilar: false,
+    duplicateGroup: null,
+    isOld: false,
+    isLarge: false,
+  },
 ];
+
+export async function listenScanProgress(
+  handler: (p: ScanProgress) => void
+): Promise<UnlistenFn> {
+  if (!isTauriEnv()) return () => {};
+  return listen<ScanProgress>("scan-progress", (e) => handler(e.payload));
+}
 
 export async function getDefaultFolders(): Promise<FolderOption[]> {
   if (!isTauriEnv()) return DEMO_FOLDERS;
   return invoke<FolderOption[]>("get_default_folders");
 }
 
-export async function getSuggestedQuickFolders(): Promise<QuickFolder[]> {
-  if (!isTauriEnv()) return DEMO_SUGGESTED_QUICK;
-  return invoke<QuickFolder[]>("get_suggested_quick_folders");
+export async function getSuggestedQuickFolders(
+  lang: Lang
+): Promise<QuickFolder[]> {
+  if (!isTauriEnv()) {
+    return lang === "en"
+      ? [
+          { id: "preset-memes", label: "Memes", path: "C:\\Users\\Demo\\Pictures\\ClutterCut\\Memes", color: "amber" },
+          { id: "preset-docs", label: "Receipts & Docs", path: "C:\\Users\\Demo\\Documents\\ClutterCut\\Receipts & Docs", color: "teal" },
+          { id: "preset-work", label: "Work", path: "C:\\Users\\Demo\\Documents\\ClutterCut\\Work", color: "sky" },
+          { id: "preset-personal", label: "Personal Photos", path: "C:\\Users\\Demo\\Pictures\\ClutterCut\\Personal Photos", color: "rose" },
+        ]
+      : [
+          { id: "preset-memes", label: "Мемы", path: "C:\\Users\\Demo\\Pictures\\ClutterCut\\Мемы", color: "amber" },
+          { id: "preset-docs", label: "Чеки и документы", path: "C:\\Users\\Demo\\Documents\\ClutterCut\\Чеки и документы", color: "teal" },
+          { id: "preset-work", label: "Работа", path: "C:\\Users\\Demo\\Documents\\ClutterCut\\Работа", color: "sky" },
+          { id: "preset-personal", label: "Личные фото", path: "C:\\Users\\Demo\\Pictures\\ClutterCut\\Личные фото", color: "rose" },
+        ];
+  }
+  return invoke<QuickFolder[]>("get_suggested_quick_folders", { lang });
 }
 
 export async function createFolderAt(
   parentDir: string,
   folderName: string
 ): Promise<string> {
-  if (!isTauriEnv()) {
-    return `${parentDir}\\${folderName}`;
-  }
+  if (!isTauriEnv()) return `${parentDir}\\${folderName}`;
   return invoke<string>("create_folder_at", { parentDir, folderName });
 }
 
@@ -215,18 +241,14 @@ export async function saveAppSettings(appSettings: AppSettings): Promise<void> {
   return invoke<void>("save_app_settings", { appSettings });
 }
 
-export async function pickFolder(title = "Выберите папку"): Promise<string | null> {
+export async function pickFolder(title = "Select folder"): Promise<string | null> {
   if (!isTauriEnv()) return null;
-  const result = await open({
-    directory: true,
-    multiple: false,
-    title,
-  });
+  const result = await open({ directory: true, multiple: false, title });
   return typeof result === "string" ? result : null;
 }
 
-export async function pickTargetFolder(): Promise<string | null> {
-  return pickFolder("Куда перенести выбранные файлы");
+export async function pickTargetFolder(title = "Select destination"): Promise<string | null> {
+  return pickFolder(title);
 }
 
 export async function scanMediaFolders(
@@ -255,6 +277,8 @@ export async function scanMediaFolders(
         memesWebBytes: 490_000,
         installersCount: filtered.filter((i) => i.category === "installers").length,
         installersBytes: 94_500_000,
+        brokenTempCount: filtered.filter((i) => i.category === "broken_temp").length,
+        brokenTempBytes: 12_400_000,
         otherMediaCount: 0,
         otherMediaBytes: 0,
         duplicatesCount: filtered.filter((i) => i.isDuplicate || i.isSimilar).length,
@@ -277,11 +301,19 @@ export async function detectDocumentsOcr(paths: string[]): Promise<OcrMatch[]> {
   return invoke<OcrMatch[]>("detect_documents_ocr", { paths });
 }
 
-export async function generateThumbnails(
-  paths: string[]
-): Promise<ThumbResult[]> {
+export async function generateThumbnails(paths: string[]): Promise<ThumbResult[]> {
   if (!isTauriEnv() || paths.length === 0) return [];
   return invoke<ThumbResult[]>("generate_thumbnails", { paths });
+}
+
+export async function getThumbCacheStats(): Promise<ThumbCacheStats> {
+  if (!isTauriEnv()) return { fileCount: 0, totalBytes: 0 };
+  return invoke<ThumbCacheStats>("thumb_cache_stats");
+}
+
+export async function pruneThumbCache(maxAgeDays?: number): Promise<number> {
+  if (!isTauriEnv()) return 0;
+  return invoke<number>("prune_thumb_cache", { maxAgeDays: maxAgeDays ?? null });
 }
 
 export async function rotateImage90(
@@ -289,13 +321,7 @@ export async function rotateImage90(
   clockwise: boolean
 ): Promise<ImageEditResult> {
   if (!isTauriEnv()) {
-    return {
-      path,
-      width: 1920,
-      height: 1080,
-      sizeBytes: 1_840_000,
-      modifiedMs: Date.now(),
-    };
+    return { path, width: 1920, height: 1080, sizeBytes: 1_840_000, modifiedMs: Date.now() };
   }
   return invoke<ImageEditResult>("rotate_image_90", { path, clockwise });
 }
@@ -308,21 +334,19 @@ export async function cropImageArea(
   height: number
 ): Promise<ImageEditResult> {
   if (!isTauriEnv()) {
-    return {
-      path,
-      width,
-      height,
-      sizeBytes: 1_200_000,
-      modifiedMs: Date.now(),
-    };
+    return { path, width: 1280, height: 720, sizeBytes: 1_200_000, modifiedMs: Date.now() };
   }
-  return invoke<ImageEditResult>("crop_image_area", {
-    path,
-    x,
-    y,
-    width,
-    height,
-  });
+  return invoke<ImageEditResult>("crop_image_area", { path, x, y, width, height });
+}
+
+export async function stripExifImage(
+  path: string,
+  compressWeb: boolean
+): Promise<ImageEditResult> {
+  if (!isTauriEnv()) {
+    return { path, width: 1920, height: 1080, sizeBytes: 640_000, modifiedMs: Date.now() };
+  }
+  return invoke<ImageEditResult>("strip_exif_image", { path, compressWeb });
 }
 
 export async function scanEmptyFolders(
@@ -345,9 +369,7 @@ export async function triggerAppUpdate(
 }
 
 export async function sendToTrash(paths: string[]): Promise<TrashResult> {
-  if (!isTauriEnv()) {
-    return { trashedPaths: paths, freedBytes: 0, failed: [] };
-  }
+  if (!isTauriEnv()) return { trashedPaths: paths, freedBytes: 0, failed: [] };
   return invoke<TrashResult>("send_to_trash", { paths });
 }
 
@@ -361,19 +383,9 @@ export async function openWithDefaultApp(path: string): Promise<void> {
   return invoke<void>("open_with_default_app", { path });
 }
 
-export async function organizeFiles(
-  paths: string[],
-  targetDir: string,
-  moveMode: boolean
-): Promise<MoveResult> {
-  if (!isTauriEnv()) {
-    return { processedPaths: paths, failed: [] };
-  }
-  return invoke<MoveResult>("organize_files", {
-    paths,
-    targetDir,
-    moveMode,
-  });
+export async function openSystemRecycleBin(): Promise<void> {
+  if (!isTauriEnv()) return;
+  return invoke<void>("open_system_recycle_bin");
 }
 
 export async function moveFilesToTarget(
@@ -389,29 +401,16 @@ export async function moveFilesToTarget(
   return invoke<DetailedMoveResult>("move_files_to_target", { paths, targetDir });
 }
 
-export async function undoMovedFiles(
-  entries: MoveEntry[]
-): Promise<DetailedMoveResult> {
+export async function undoMovedFiles(entries: MoveEntry[]): Promise<DetailedMoveResult> {
   if (!isTauriEnv()) {
-    return {
-      moved: entries.map((e) => ({ from: e.to, to: e.from })),
-      failed: [],
-    };
+    return { moved: entries.map((e) => ({ from: e.to, to: e.from })), failed: [] };
   }
   return invoke<DetailedMoveResult>("undo_moved_files", { entries });
 }
 
-export async function renameFile(
-  oldPath: string,
-  newName: string
-): Promise<RenameEntry> {
+export async function renameFile(oldPath: string, newName: string): Promise<RenameEntry> {
   if (!isTauriEnv()) {
-    return {
-      oldPath,
-      newPath: oldPath,
-      newName,
-      newFolderName: "Demo",
-    };
+    return { oldPath, newPath: oldPath, newName, newFolderName: "Demo" };
   }
   return invoke<RenameEntry>("rename_file", { oldPath, newName });
 }
@@ -436,7 +435,8 @@ export async function batchRenameFiles(
 export async function autoOrganize(
   items: MediaItem[],
   targetRoot: string,
-  mode: "by_month" | "by_category"
+  mode: "by_month" | "by_category",
+  lang: Lang
 ): Promise<DetailedMoveResult> {
   if (!isTauriEnv()) {
     return {
@@ -450,19 +450,15 @@ export async function autoOrganize(
     modifiedMs: i.modifiedMs,
     isDocumentLikely: Boolean(i.isDocumentLikely),
   }));
-  return invoke<DetailedMoveResult>("auto_organize", {
-    inputs,
-    targetRoot,
-    mode,
-  });
+  return invoke<DetailedMoveResult>("auto_organize", { inputs, targetRoot, mode, lang });
 }
 
 export async function getAppVersion(): Promise<string> {
-  if (!isTauriEnv()) return "0.3.0";
+  if (!isTauriEnv()) return "0.5.0";
   try {
     return await getVersion();
   } catch {
-    return "0.3.0";
+    return "0.5.0";
   }
 }
 
@@ -511,15 +507,11 @@ interface GitHubReleaseApiResponse {
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
   const currentVersion = await getAppVersion();
   const response = await fetch(LATEST_RELEASE_API, {
-    headers: {
-      Accept: "application/vnd.github+json",
-    },
+    headers: { Accept: "application/vnd.github+json" },
   });
-
   if (!response.ok) {
-    throw new Error(`GitHub API ответил со статусом ${response.status}`);
+    throw new Error(`GitHub API ${response.status}`);
   }
-
   const data = (await response.json()) as GitHubReleaseApiResponse;
   const latestVersion = normalizeVersion(data.tag_name ?? currentVersion);
   const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;

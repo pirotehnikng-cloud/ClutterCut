@@ -5,6 +5,7 @@ import {
   CheckSquare,
   ChevronDown,
   CopyCheck,
+  FileWarning,
   FolderTree,
   LayoutGrid,
   List,
@@ -19,17 +20,31 @@ import {
   Wand2,
 } from "lucide-react";
 import { toMediaUrl } from "../api/tauri";
-import type { CategoryKey, MediaItem, ScanStats, SortKey, ViewMode } from "../types";
-import { CATEGORY_META, formatBytes, formatDuration } from "../utils/format";
+import { UI_TEXT, type Lang } from "../i18n";
+import type {
+  CardSize,
+  CategoryKey,
+  MediaItem,
+  ScanStats,
+  SortKey,
+  ViewMode,
+} from "../types";
+import { formatBytes, formatDuration, getCategoryMeta } from "../utils/format";
 import { DiskBar } from "./DiskBar";
 import { VideoThumbnail } from "./VideoThumbnail";
 
-export type SmartRuleKey = "old_screenshots_30" | "old_installers_14" | "old_all_60";
+export type SmartRuleKey =
+  | "old_screenshots_30"
+  | "old_installers_14"
+  | "old_all_60";
 
 interface MediaGridProps {
+  lang: Lang;
   items: MediaItem[];
   stats: ScanStats | null;
   thumbMap: Record<string, string>;
+  cardSize: CardSize;
+  onCardSizeChange: (size: CardSize) => void;
   activeCategory: CategoryKey;
   onSelectCategory: (cat: CategoryKey) => void;
   activeId: string | null;
@@ -55,9 +70,12 @@ interface MediaGridProps {
 }
 
 export function MediaGrid({
+  lang,
   items,
   stats,
   thumbMap,
+  cardSize,
+  onCardSizeChange,
   activeCategory,
   onSelectCategory,
   activeId,
@@ -81,7 +99,8 @@ export function MediaGrid({
   onTrashChecked,
   onOpenFocusMode,
 }: MediaGridProps) {
-  const catMeta = CATEGORY_META[activeCategory];
+  const t = UI_TEXT[lang];
+  const catMeta = getCategoryMeta(activeCategory, lang);
   const visibleBytes = items.reduce((acc, i) => acc + i.sizeBytes, 0);
   const checkedVisibleCount = items.filter((i) => checkedIds.has(i.id)).length;
   const hasDuplicatesInView = items.some((i) => i.isDuplicate || i.isSimilar);
@@ -108,8 +127,9 @@ export function MediaGrid({
     if (viewMode === "list") {
       return { colCount: 1, rowCount: items.length, rowHeight: 58 };
     }
+    const targetCardMin = cardSize === "s" ? 136 : cardSize === "l" ? 228 : 176;
     const innerWidth = Math.max(200, containerWidth - 32);
-    const cols = Math.max(1, Math.floor((innerWidth + 12) / 180));
+    const cols = Math.max(1, Math.floor((innerWidth + 12) / (targetCardMin + 12)));
     const cardWidth = (innerWidth - (cols - 1) * 12) / cols;
     const thumbHeight = cardWidth * 0.75;
     const estimated = Math.round(thumbHeight + 54 + 12);
@@ -118,7 +138,7 @@ export function MediaGrid({
       rowCount: Math.ceil(items.length / cols),
       rowHeight: estimated,
     };
-  }, [viewMode, containerWidth, items.length]);
+  }, [viewMode, containerWidth, items.length, cardSize]);
 
   const rowVirtualizer = useVirtualizer({
     count: rowCount,
@@ -157,7 +177,7 @@ export function MediaGrid({
             <Search size={14} />
             <input
               className="search-input"
-              placeholder="Поиск по имени, папке или OCR..."
+              placeholder={t.searchPlaceholder}
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
             />
@@ -168,42 +188,49 @@ export function MediaGrid({
             value={sortKey}
             onChange={(e) => onSortChange(e.target.value as SortKey)}
           >
-            <option value="newest">Сначала новые</option>
-            <option value="largest">Сначала тяжёлые</option>
-            <option value="oldest">Сначала старые</option>
-            <option value="name">По алфавиту</option>
+            <option value="newest">{t.sortNewest}</option>
+            <option value="largest">{t.sortLargest}</option>
+            <option value="oldest">{t.sortOldest}</option>
+            <option value="name">{t.sortName}</option>
           </select>
         </div>
 
         <div className="toolbar-actions">
           {undoCount > 0 && (
-            <button
-              className="btn"
-              onClick={onUndo}
-              title="Отменить последнее перемещение или переименование (Ctrl+Z)"
-            >
+            <button className="btn" onClick={onUndo}>
               <Undo2 size={14} />
-              Отменить
+              {t.undoBtn}
             </button>
+          )}
+
+          {viewMode === "grid" && (
+            <div className="size-pills">
+              {(["s", "m", "l"] as CardSize[]).map((sz) => (
+                <button
+                  key={sz}
+                  type="button"
+                  className={`size-pill ${cardSize === sz ? "active" : ""}`}
+                  onClick={() => onCardSizeChange(sz)}
+                >
+                  {sz.toUpperCase()}
+                </button>
+              ))}
+            </div>
           )}
 
           <button
             className="btn btn-cyan"
             onClick={onOpenFocusMode}
             disabled={items.length === 0}
-            title="Быстрый пошаговый разбор с горячими клавишами"
           >
             <Sparkles size={14} />
-            Быстрый разбор
+            {t.focusBtn}
           </button>
 
           <button
             className="btn"
             onClick={() =>
               onViewModeChange(viewMode === "grid" ? "list" : "grid")
-            }
-            title={
-              viewMode === "grid" ? "Переключить в список" : "Переключить в сетку"
             }
           >
             {viewMode === "grid" ? <List size={15} /> : <LayoutGrid size={15} />}
@@ -212,6 +239,7 @@ export function MediaGrid({
       </div>
 
       <DiskBar
+        lang={lang}
         stats={stats}
         activeCategory={activeCategory}
         onSelectCategory={onSelectCategory}
@@ -219,9 +247,9 @@ export function MediaGrid({
 
       <div className="subbar">
         <div>
-          <strong style={{ color: "#f1f5f9" }}>{catMeta.label}</strong>{" "}
+          <strong>{catMeta.label}</strong>{" "}
           <span>
-            · {items.length} файл. ({formatBytes(visibleBytes)})
+            · {items.length} {t.filesUnit} ({formatBytes(visibleBytes, lang)})
           </span>
         </div>
 
@@ -232,10 +260,9 @@ export function MediaGrid({
               style={{ padding: "4px 9px", fontSize: 11.5 }}
               onClick={() => setRulesMenuOpen((v) => !v)}
               disabled={items.length === 0}
-              title="Умные правила выделения (документы защищены)"
             >
               <Wand2 size={13} color="#a78bfa" />
-              Авто-выбор
+              {t.autoSelectBtn}
               <ChevronDown size={12} />
             </button>
 
@@ -251,7 +278,7 @@ export function MediaGrid({
                     onApplySmartRule("old_screenshots_30");
                   }}
                 >
-                  Скриншоты старше 30 дн.
+                  {t.ruleOldScreens}
                 </button>
                 <button
                   type="button"
@@ -260,7 +287,7 @@ export function MediaGrid({
                     onApplySmartRule("old_installers_14");
                   }}
                 >
-                  Установщики и архивы старше 14 дн.
+                  {t.ruleOldInstallers}
                 </button>
                 <button
                   type="button"
@@ -269,7 +296,7 @@ export function MediaGrid({
                     onApplySmartRule("old_all_60");
                   }}
                 >
-                  Всё (кроме документов) старше 60 дн.
+                  {t.ruleOldAll}
                 </button>
               </div>
             )}
@@ -280,10 +307,9 @@ export function MediaGrid({
               className="btn btn-cyan"
               style={{ padding: "4px 9px", fontSize: 11.5 }}
               onClick={onSelectRedundantDuplicates}
-              title="Автоматически отметить лишние копии, оставив по одному лучшему файлу"
             >
               <CopyCheck size={13} />
-              Оставить 1, выбрать копии
+              {t.keep1SelectCopies}
             </button>
           )}
 
@@ -292,10 +318,9 @@ export function MediaGrid({
               className="btn"
               style={{ padding: "4px 9px", fontSize: 11.5 }}
               onClick={onOpenBatchRename}
-              title="Пакетное переименование выбранных файлов"
             >
               <Type size={13} />
-              Переименовать ({checkedIds.size})
+              {t.renameBtn} ({checkedIds.size})
             </button>
           )}
 
@@ -304,10 +329,9 @@ export function MediaGrid({
             style={{ padding: "4px 9px", fontSize: 11.5 }}
             onClick={onOpenAutoOrganize}
             disabled={items.length === 0}
-            title="Разложить выбранные (или все в списке) по папкам по месяцам или категориям"
           >
             <FolderTree size={13} />
-            Рассортировать...
+            {t.organizeBtn}
           </button>
 
           <button
@@ -322,11 +346,11 @@ export function MediaGrid({
           >
             {checkedVisibleCount === items.length && items.length > 0 ? (
               <>
-                <Square size={13} /> Снять всё
+                <Square size={13} /> {t.clearAllBtn}
               </>
             ) : (
               <>
-                <CheckSquare size={13} /> Выбрать все
+                <CheckSquare size={13} /> {t.selectAllBtn}
               </>
             )}
           </button>
@@ -337,7 +361,8 @@ export function MediaGrid({
               style={{ padding: "4px 10px", fontSize: 11.5 }}
               onClick={onTrashChecked}
             >
-              <Trash2 size={13} />В корзину ({checkedIds.size})
+              <Trash2 size={13} />
+              {t.toTrashBtn} ({checkedIds.size})
             </button>
           )}
         </div>
@@ -346,12 +371,11 @@ export function MediaGrid({
       {items.length === 0 ? (
         <div className="empty-state">
           <Sparkles size={34} color="#38bdf8" />
-          <div style={{ fontSize: 15, fontWeight: 600, color: "#e2e8f0" }}>
-            В этой категории чисто
+          <div style={{ fontSize: 15, fontWeight: 600 }}>
+            {t.emptyCategoryTitle}
           </div>
           <div style={{ maxWidth: 340, lineHeight: 1.5 }}>
-            Нажмите «Сканировать папки» слева или выберите другую категорию, чтобы
-            увидеть файлы и просмотреть их справа.
+            {t.emptyCategoryHint}
           </div>
         </div>
       ) : (
@@ -403,24 +427,23 @@ export function MediaGrid({
                                 e.stopPropagation();
                                 onToggleCheck(item.id);
                               }}
-                              title="Отметить для удаления/переноса (X)"
                             >
                               {isChecked && <Check size={13} strokeWidth={3} />}
                             </button>
 
                             {item.isDuplicate ? (
-                              <span className="badge-dup">Копия</span>
+                              <span className="badge-dup">{t.dupBadge}</span>
                             ) : item.isSimilar ? (
-                              <span className="badge-sim">Похоже</span>
+                              <span className="badge-sim">{t.simBadge}</span>
                             ) : null}
 
                             {item.isDocumentLikely && (
                               <span
                                 className="badge-doc"
-                                title={item.ocrHint ?? "Похоже на документ"}
+                                title={item.ocrHint ?? t.docBadge}
                               >
                                 <ShieldAlert size={11} />
-                                Док?
+                                {t.docBadge}
                               </span>
                             )}
 
@@ -433,7 +456,18 @@ export function MediaGrid({
                                 className="thumb-img"
                               />
                             ) : item.mediaKind === "video" ? (
-                              <VideoThumbnail path={item.path} ext={item.ext} />
+                              <VideoThumbnail
+                                path={item.path}
+                                ext={item.ext}
+                                diskThumbPath={thumbMap[item.path]}
+                              />
+                            ) : item.mediaKind === "broken" ? (
+                              <div className="broken-thumb-placeholder">
+                                <FileWarning size={28} />
+                                <span style={{ fontSize: 11, color: "#fca5a5" }}>
+                                  .{item.ext.toUpperCase()}
+                                </span>
+                              </div>
                             ) : (
                               <div className="package-thumb-placeholder">
                                 <Package size={28} />
@@ -447,7 +481,7 @@ export function MediaGrid({
                               {item.mediaKind === "video" &&
                               item.durationSecs !== null
                                 ? formatDuration(item.durationSecs)
-                                : formatBytes(item.sizeBytes)}
+                                : formatBytes(item.sizeBytes, lang)}
                             </span>
                           </div>
 
@@ -457,7 +491,7 @@ export function MediaGrid({
                             </div>
                             <div className="card-sub">
                               <span>{item.folderName}</span>
-                              <span>{formatBytes(item.sizeBytes)}</span>
+                              <span>{formatBytes(item.sizeBytes, lang)}</span>
                             </div>
                           </div>
                         </div>
@@ -512,7 +546,14 @@ export function MediaGrid({
                           draggable={false}
                         />
                       ) : item.mediaKind === "video" ? (
-                        <VideoThumbnail path={item.path} ext={item.ext} compact />
+                        <VideoThumbnail
+                          path={item.path}
+                          ext={item.ext}
+                          diskThumbPath={thumbMap[item.path]}
+                          compact
+                        />
+                      ) : item.mediaKind === "broken" ? (
+                        <FileWarning size={18} color="#f87171" />
                       ) : (
                         <Package size={18} color="#f472b6" />
                       )}
@@ -529,16 +570,16 @@ export function MediaGrid({
                               fontSize: 11,
                             }}
                           >
-                            · Документ?
+                            · {t.docBadge}
                           </span>
                         )}
                       </div>
-                      <div style={{ fontSize: 11, color: "#64748b" }}>
+                      <div style={{ fontSize: 11, color: "var(--text-dim)" }}>
                         {item.reason} · {item.folderName}
                         {item.isDuplicate
-                          ? " · Точная копия"
+                          ? ` · ${t.exactDup}`
                           : item.isSimilar
-                          ? " · Визуально похоже"
+                          ? ` · ${t.visualSim}`
                           : ""}
                       </div>
                     </div>
@@ -546,7 +587,7 @@ export function MediaGrid({
                     <div
                       style={{
                         fontSize: 11.5,
-                        color: "#94a3b8",
+                        color: "var(--text-muted)",
                         textAlign: "right",
                       }}
                     >
@@ -564,7 +605,7 @@ export function MediaGrid({
                         textAlign: "right",
                       }}
                     >
-                      {formatBytes(item.sizeBytes)}
+                      {formatBytes(item.sizeBytes, lang)}
                     </div>
                   </div>
                 </div>

@@ -113,16 +113,23 @@ function extractVideoFrame(filePath: string): Promise<string | null> {
 interface VideoThumbnailProps {
   path: string;
   ext: string;
+  diskThumbPath?: string;
   compact?: boolean;
 }
 
-export function VideoThumbnail({ path, ext, compact = false }: VideoThumbnailProps) {
+export function VideoThumbnail({
+  path,
+  ext,
+  diskThumbPath,
+  compact = false,
+}: VideoThumbnailProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [thumbUrl, setThumbUrl] = useState<string | null>(
     () => thumbCache.get(path) ?? null
   );
 
   useEffect(() => {
+    if (diskThumbPath) return;
     const cached = thumbCache.get(path);
     if (cached || failedCache.has(path)) return;
 
@@ -150,12 +157,14 @@ export function VideoThumbnail({ path, ext, compact = false }: VideoThumbnailPro
       cancelled = true;
       observer.disconnect();
     };
-  }, [path]);
+  }, [path, diskThumbPath]);
+
+  const effectiveSrc = diskThumbPath ? toMediaUrl(diskThumbPath) : thumbUrl;
 
   return (
     <div ref={hostRef} className="video-thumb-placeholder">
-      {thumbUrl ? (
-        <img src={thumbUrl} alt="" className="thumb-img" />
+      {effectiveSrc ? (
+        <img src={effectiveSrc} alt="" draggable={false} className="thumb-img" />
       ) : (
         <>
           <Film size={compact ? 18 : 28} />

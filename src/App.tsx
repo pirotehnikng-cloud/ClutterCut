@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
   autoOrganize,
   batchRenameFiles,
@@ -8,18 +8,21 @@ import {
   generateThumbnails,
   getAppVersion,
   getDefaultFolders,
+  listenScanProgress,
   loadAppSettings,
   moveFilesToTarget,
   openInExplorer,
   openWithDefaultApp,
   pickFolder,
   pickTargetFolder,
+  pruneThumbCache,
   renameFile,
   rotateImage90,
   saveAppSettings,
   scanEmptyFolders,
   scanMediaFolders,
   sendToTrash,
+  stripExifImage,
   undoMovedFiles,
 } from "./api/tauri";
 import { AboutModal, type UpdateStatus } from "./components/AboutModal";
@@ -30,6 +33,7 @@ import { FocusTriageModal } from "./components/FocusTriageModal";
 import { MediaGrid, type SmartRuleKey } from "./components/MediaGrid";
 import { PreviewPane } from "./components/PreviewPane";
 import { QuickFoldersModal } from "./components/QuickFoldersModal";
+import { SessionLogModal } from "./components/SessionLogModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import type {
@@ -39,7 +43,9 @@ import type {
   MediaItem,
   QuickFolder,
   RenameEntry,
+  ScanProgress,
   ScanStats,
+  SessionLogEntry,
   SortKey,
   UndoAction,
   UpdateCheckResult,
@@ -59,6 +65,8 @@ function computeStats(items: MediaItem[], durationMs: number): ScanStats {
     memesWebBytes: 0,
     installersCount: 0,
     installersBytes: 0,
+    brokenTempCount: 0,
+    brokenTempBytes: 0,
     otherMediaCount: 0,
     otherMediaBytes: 0,
     duplicatesCount: 0,
@@ -80,6 +88,9 @@ function computeStats(items: MediaItem[], durationMs: number): ScanStats {
     } else if (item.category === "installers") {
       stats.installersCount += 1;
       stats.installersBytes += item.sizeBytes;
+    } else if (item.category === "broken_temp") {
+      stats.brokenTempCount += 1;
+      stats.brokenTempBytes += item.sizeBytes;
     } else {
       stats.otherMediaCount += 1;
       stats.otherMediaBytes += item.sizeBytes;
@@ -102,6 +113,10 @@ const INITIAL_SETTINGS: AppSettings = {
   includePackages: true,
   enableOcr: true,
   sortKey: "newest",
+  language: "ru",
+  theme: "dark",
+  cardSize: "m",
+  previewWidth: 440,
 };
 
 export function App() {
@@ -110,6 +125,7 @@ export function App() {
   const [settingsLoaded, setSettingsLoaded] = useState(false);
 
   const [isScanning, setIsScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [isOcrRunning, setIsOcrRunning] = useState(false);
   const scanGenRef = useRef(0);
 
@@ -124,6 +140,7 @@ export function App() {
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [freedSessionBytes, setFreedSessionBytes] = useState(0);
   const [undoStack, setUndoStack] = useState<UndoAction[]>([]);
+  const [sessionLog, setSessionLog] = useState<SessionLogEntry[]>([]);
   const [renamingId, setRenamingId] = useState<string | null>(null);
 
   const [focusOpen, setFocusOpen] = useState(false);
@@ -134,13 +151,32 @@ export function App() {
   const [emptyFoldersOpen, setEmptyFoldersOpen] = useState(false);
   const [emptyFoldersList, setEmptyFoldersList] = useState<string[]>([]);
   const [emptyFoldersLoading, setEmptyFoldersLoading] = useState(false);
+  const [logOpen, setLogOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
 
-  const [appVersion, setAppVersion] = useState("0.4.0");
+  const [appVersion, setAppVersion] = useState("0.5.0");
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  const lang = settings.language;
+  const isEn = lang === "en";
+
+  const appendLog = useCallback(
+    (kind: SessionLogEntry["kind"], summary: string) => {
+      setSessionLog((prev) => [
+        {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          timestampMs: Date.now(),
+          kind,
+          summary,
+        },
+        ...prev.slice(0, 199),
+      ]);
+    },
+    []
+  );
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -152,6 +188,10 @@ export function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", settings.theme);
+  }, [settings.theme]);
+
   const selectedFoldersSet = useMemo(
     () => new Set(settings.selectedFolders),
     [settings.selectedFolders]
@@ -162,11 +202,22 @@ export function App() {
     void saveAppSettings(settings);
   }, [settings, settingsLoaded]);
 
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    listenScanProgress((p) => setScanProgress(p)).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
   const runScanWithSettings = useCallback(
     async (cfg: AppSettings) => {
       if (cfg.selectedFolders.length === 0) return;
       const myGen = ++scanGenRef.current;
       setIsScanning(true);
+      setScanProgress(null);
       setIsOcrRunning(false);
       setThumbMap({});
       try {
@@ -184,16 +235,18 @@ export function App() {
         setCheckedIds(new Set());
         setActiveId(res.items[0]?.id ?? null);
         showToast(
-          `Найдено ${res.items.length} файл. (${formatBytes(res.stats.totalBytes)})`
+          cfg.language === "en"
+            ? `Found ${res.items.length} files (${formatBytes(res.stats.totalBytes, "en")})`
+            : `Найдено ${res.items.length} файл. (${formatBytes(res.stats.totalBytes, "ru")})`
         );
 
-        // Background disk thumbnail generation in chunks for heavy images
         const thumbTargets = res.items
           .filter(
             (item) =>
-              item.mediaKind === "image" &&
-              item.sizeBytes >= 180 * 1024 &&
-              ["png", "jpg", "jpeg", "webp", "bmp"].includes(item.ext)
+              (item.mediaKind === "image" &&
+                item.sizeBytes >= 180 * 1024 &&
+                ["png", "jpg", "jpeg", "webp", "bmp"].includes(item.ext)) ||
+              item.mediaKind === "video"
           )
           .map((i) => i.path);
 
@@ -212,13 +265,12 @@ export function App() {
                   return next;
                 });
               } catch {
-                // ignore thumbnail error
+                // ignore
               }
             }
           })();
         }
 
-        // Background Windows OCR scan for potential documents/receipts
         if (cfg.enableOcr) {
           const ocrCandidates = res.items
             .filter(
@@ -252,7 +304,7 @@ export function App() {
                 );
               })
               .catch(() => {
-                // ignore non-critical OCR errors
+                // ignore
               })
               .finally(() => {
                 if (scanGenRef.current === myGen) {
@@ -263,11 +315,12 @@ export function App() {
         }
       } catch (err) {
         if (scanGenRef.current === myGen) {
-          showToast(`Ошибка сканирования: ${String(err)}`);
+          showToast(`${cfg.language === "en" ? "Scan error" : "Ошибка сканирования"}: ${String(err)}`);
         }
       } finally {
         if (scanGenRef.current === myGen) {
           setIsScanning(false);
+          setScanProgress(null);
         }
       }
     },
@@ -294,6 +347,8 @@ export function App() {
 
   useEffect(() => {
     let cancelled = false;
+
+    void pruneThumbCache(30).catch(() => {});
 
     getAppVersion().then((v) => {
       if (!cancelled) setAppVersion(v);
@@ -411,6 +466,8 @@ export function App() {
         return false;
       if (activeCategory === "installers" && item.category !== "installers")
         return false;
+      if (activeCategory === "broken_temp" && item.category !== "broken_temp")
+        return false;
       if (activeCategory === "other_media" && item.category !== "other_media")
         return false;
       if (
@@ -443,10 +500,10 @@ export function App() {
       if (settings.sortKey === "newest") return b.modifiedMs - a.modifiedMs;
       if (settings.sortKey === "oldest") return a.modifiedMs - b.modifiedMs;
       if (settings.sortKey === "largest") return b.sizeBytes - a.sizeBytes;
-      return a.name.localeCompare(b.name, "ru");
+      return a.name.localeCompare(b.name, lang);
     });
     return sorted;
-  }, [allItems, activeCategory, searchQuery, settings.sortKey]);
+  }, [allItems, activeCategory, searchQuery, settings.sortKey, lang]);
 
   const activeItem = useMemo(
     () =>
@@ -490,7 +547,9 @@ export function App() {
   };
 
   const handleAddFolder = async () => {
-    const chosen = await pickFolder("Добавить папку для сканирования");
+    const chosen = await pickFolder(
+      isEn ? "Add folder to scan" : "Добавить папку для сканирования"
+    );
     if (!chosen) return;
     setFolders((prev) => {
       if (prev.some((f) => f.path.toLowerCase() === chosen.toLowerCase()))
@@ -498,12 +557,7 @@ export function App() {
       const label = chosen.split(/[\\/]/).filter(Boolean).pop() || chosen;
       return [
         ...prev,
-        {
-          id: `custom-${Date.now()}`,
-          label,
-          path: chosen,
-          defaultSelected: true,
-        },
+        { id: `custom-${Date.now()}`, label, path: chosen, defaultSelected: true },
       ];
     });
     setSettings((prev) => ({
@@ -571,18 +625,24 @@ export function App() {
         if (res.trashedPaths.length > 0) {
           removeProcessedItems(res.trashedPaths);
           setFreedSessionBytes((prev) => prev + res.freedBytes);
-          showToast(
-            `Отправлено в корзину: ${res.trashedPaths.length} файл. (${formatBytes(res.freedBytes)})`
-          );
+          const msg = isEn
+            ? `Sent to Trash: ${res.trashedPaths.length} files (${formatBytes(res.freedBytes, "en")})`
+            : `Отправлено в корзину: ${res.trashedPaths.length} файл. (${formatBytes(res.freedBytes, "ru")})`;
+          showToast(msg);
+          appendLog("trash", msg);
         }
         if (res.failed.length > 0) {
-          showToast(`Не удалось удалить ${res.failed.length} файл.`);
+          showToast(
+            isEn
+              ? `Failed to delete ${res.failed.length} files`
+              : `Не удалось удалить ${res.failed.length} файл.`
+          );
         }
       } catch (err) {
-        showToast(`Ошибка удаления: ${String(err)}`);
+        showToast(String(err));
       }
     },
-    [removeProcessedItems, showToast]
+    [removeProcessedItems, showToast, appendLog, isEn]
   );
 
   const performMoveToDir = useCallback(
@@ -603,29 +663,30 @@ export function App() {
               snapshotItems: snapshot.filter((s) => movedFrom.includes(s.id)),
             },
           ]);
-          showToast(
-            `Перенесено в «${labelForToast}»: ${res.moved.length} файл. (Ctrl+Z — отменить)`
-          );
-        }
-        if (res.failed.length > 0) {
-          showToast(`Ошибок переноса: ${res.failed.length}`);
+          const msg = isEn
+            ? `Moved to «${labelForToast}»: ${res.moved.length} files (Ctrl+Z to undo)`
+            : `Перенесено в «${labelForToast}»: ${res.moved.length} файл. (Ctrl+Z — отменить)`;
+          showToast(msg);
+          appendLog("move", `${labelForToast}: ${res.moved.length}`);
         }
       } catch (err) {
-        showToast(`Ошибка переноса: ${String(err)}`);
+        showToast(String(err));
       }
     },
-    [allItems, removeProcessedItems, showToast]
+    [allItems, removeProcessedItems, showToast, appendLog, isEn]
   );
 
   const movePathsWithPicker = useCallback(
     async (paths: string[]) => {
       if (paths.length === 0) return;
-      const target = await pickTargetFolder();
+      const target = await pickTargetFolder(
+        isEn ? "Move selected files to" : "Куда перенести выбранные файлы"
+      );
       if (!target) return;
       const label = target.split(/[\\/]/).filter(Boolean).pop() || target;
       await performMoveToDir(paths, target, label);
     },
-    [performMoveToDir]
+    [performMoveToDir, isEn]
   );
 
   const handleMoveToQuickFolder = useCallback(
@@ -677,13 +738,13 @@ export function App() {
           ...prev.slice(-19),
           {
             kind: "rename",
-            label: "Переименование",
+            label: isEn ? "Rename" : "Переименование",
             entries: renamed,
           },
         ]);
       }
     },
-    [activeId]
+    [activeId, isEn]
   );
 
   const handleRenameSingle = useCallback(
@@ -691,12 +752,17 @@ export function App() {
       try {
         const entry = await renameFile(item.path, newName);
         applyRenamedEntries([entry], true);
-        showToast(`Переименовано в «${entry.newName}» (Ctrl+Z — отменить)`);
+        showToast(
+          isEn
+            ? `Renamed to «${entry.newName}»`
+            : `Переименовано в «${entry.newName}»`
+        );
+        appendLog("rename", `${item.name} → ${entry.newName}`);
       } catch (err) {
         showToast(String(err));
       }
     },
-    [applyRenamedEntries, showToast]
+    [applyRenamedEntries, showToast, appendLog, isEn]
   );
 
   const handleBatchRename = useCallback(
@@ -706,18 +772,17 @@ export function App() {
         const res = await batchRenameFiles(entries);
         if (res.renamed.length > 0) {
           applyRenamedEntries(res.renamed, true);
-          showToast(
-            `Переименовано файлов: ${res.renamed.length} (Ctrl+Z — отменить)`
-          );
-        }
-        if (res.failed.length > 0) {
-          showToast(`Не удалось переименовать: ${res.failed.length}`);
+          const msg = isEn
+            ? `Renamed ${res.renamed.length} files`
+            : `Переименовано файлов: ${res.renamed.length}`;
+          showToast(msg);
+          appendLog("rename", msg);
         }
       } catch (err) {
-        showToast(`Ошибка переименования: ${String(err)}`);
+        showToast(String(err));
       }
     },
-    [applyRenamedEntries, showToast]
+    [applyRenamedEntries, showToast, appendLog, isEn]
   );
 
   const applyImageEdit = useCallback(
@@ -752,8 +817,9 @@ export function App() {
         }));
       });
       showToast(msg);
+      appendLog("edit", msg);
     },
-    [showToast]
+    [showToast, appendLog]
   );
 
   const handleRotateImage = useCallback(
@@ -763,7 +829,7 @@ export function App() {
         applyImageEdit(
           item.path,
           res,
-          `Повёрнуто (${res.width}×${res.height})`
+          `${item.name}: 90° (${res.width}×${res.height})`
         );
       } catch (err) {
         showToast(String(err));
@@ -785,13 +851,31 @@ export function App() {
         applyImageEdit(
           item.path,
           res,
-          `Обрезано (${res.width}×${res.height})`
+          `${item.name}: ${res.width}×${res.height}`
         );
       } catch (err) {
         showToast(String(err));
       }
     },
     [applyImageEdit, showToast]
+  );
+
+  const handleStripExif = useCallback(
+    async (item: MediaItem, compressWeb: boolean) => {
+      try {
+        const res = await stripExifImage(item.path, compressWeb);
+        applyImageEdit(
+          item.path,
+          res,
+          compressWeb
+            ? `${item.name}: ${formatBytes(res.sizeBytes, lang)} (${res.width}×${res.height})`
+            : `EXIF stripped: ${item.name}`
+        );
+      } catch (err) {
+        showToast(String(err));
+      }
+    },
+    [applyImageEdit, showToast, lang]
   );
 
   const handleAutoOrganize = useCallback(
@@ -803,11 +887,13 @@ export function App() {
           : filteredItems;
       if (targets.length === 0) return;
 
-      const root = await pickFolder("Выберите корневую папку для раскладки");
+      const root = await pickFolder(
+        isEn ? "Pick root folder to organize into" : "Выберите корневую папку для раскладки"
+      );
       if (!root) return;
 
       try {
-        const res = await autoOrganize(targets, root, mode);
+        const res = await autoOrganize(targets, root, mode, lang);
         if (res.moved.length > 0) {
           const movedFrom = res.moved.map((m) => m.from);
           removeProcessedItems(movedFrom);
@@ -815,23 +901,22 @@ export function App() {
             ...prev.slice(-19),
             {
               kind: "move",
-              label: "Авто-раскладка",
+              label: isEn ? "Auto-organize" : "Авто-раскладка",
               entries: res.moved,
               snapshotItems: targets.filter((s) => movedFrom.includes(s.id)),
             },
           ]);
-          showToast(
-            `Разложено по папкам: ${res.moved.length} файл. (Ctrl+Z — отменить)`
-          );
-        }
-        if (res.failed.length > 0) {
-          showToast(`Ошибок раскладки: ${res.failed.length}`);
+          const msg = isEn
+            ? `Organized ${res.moved.length} files`
+            : `Разложено по папкам: ${res.moved.length} файл.`;
+          showToast(msg);
+          appendLog("move", msg);
         }
       } catch (err) {
-        showToast(`Ошибка авто-раскладки: ${String(err)}`);
+        showToast(String(err));
       }
     },
-    [checkedIds, allItems, filteredItems, removeProcessedItems, showToast]
+    [checkedIds, allItems, filteredItems, removeProcessedItems, showToast, appendLog, lang, isEn]
   );
 
   const handleUndo = useCallback(async () => {
@@ -857,10 +942,14 @@ export function App() {
             });
             setActiveId(toRestore[0].id);
           }
-          showToast(`Отменено (${last.label}): возвращено ${res.moved.length} файл.`);
+          showToast(
+            isEn
+              ? `Undone (${last.label}): ${res.moved.length} files restored`
+              : `Отменено (${last.label}): возвращено ${res.moved.length} файл.`
+          );
         }
       } catch (err) {
-        showToast(`Не удалось отменить: ${String(err)}`);
+        showToast(String(err));
       }
     } else if (last.kind === "rename") {
       const revertPairs = last.entries.map((e) => {
@@ -871,13 +960,17 @@ export function App() {
         const res = await batchRenameFiles(revertPairs);
         if (res.renamed.length > 0) {
           applyRenamedEntries(res.renamed, false);
-          showToast(`Отменено переименование: ${res.renamed.length} файл.`);
+          showToast(
+            isEn
+              ? `Reverted rename: ${res.renamed.length} files`
+              : `Отменено переименование: ${res.renamed.length} файл.`
+          );
         }
       } catch (err) {
-        showToast(`Не удалось отменить переименование: ${String(err)}`);
+        showToast(String(err));
       }
     }
-  }, [undoStack, applyRenamedEntries, showToast]);
+  }, [undoStack, applyRenamedEntries, showToast, isEn]);
 
   const handleWhitelistItem = useCallback(
     (item: MediaItem) => {
@@ -895,9 +988,14 @@ export function App() {
         };
       });
       removeProcessedItems([item.id]);
-      showToast(`Добавлено в белый список: ${item.name}`);
+      showToast(
+        isEn
+          ? `Whitelisted: ${item.name}`
+          : `Добавлено в белый список: ${item.name}`
+      );
+      appendLog("whitelist", item.name);
     },
-    [removeProcessedItems, showToast]
+    [removeProcessedItems, showToast, appendLog, isEn]
   );
 
   const handleSelectRedundantDuplicates = useCallback(() => {
@@ -930,12 +1028,12 @@ export function App() {
     setCheckedIds(toCheck);
     if (toCheck.size > 0) {
       showToast(
-        `Выбрано ${toCheck.size} лишних копий (${formatBytes(redundantBytes)}), оригиналы сохранены`
+        isEn
+          ? `Selected ${toCheck.size} copies (${formatBytes(redundantBytes, "en")})`
+          : `Выбрано ${toCheck.size} лишних копий (${formatBytes(redundantBytes, "ru")})`
       );
-    } else {
-      showToast("Лишних копий в текущем списке не найдено");
     }
-  }, [filteredItems, showToast]);
+  }, [filteredItems, showToast, isEn]);
 
   const handleApplySmartRule = useCallback(
     (rule: SmartRuleKey) => {
@@ -963,15 +1061,17 @@ export function App() {
       }
 
       setCheckedIds(picked);
-      if (picked.size > 0) {
-        showToast(
-          `Отмечено по правилу: ${picked.size} файл. (${formatBytes(bytes)})`
-        );
-      } else {
-        showToast("Подходящих файлов под это правило не найдено");
-      }
+      showToast(
+        picked.size > 0
+          ? isEn
+            ? `Selected ${picked.size} files (${formatBytes(bytes, "en")})`
+            : `Отмечено: ${picked.size} файл. (${formatBytes(bytes, "ru")})`
+          : isEn
+          ? "No files match this rule"
+          : "Подходящих файлов не найдено"
+      );
     },
-    [filteredItems, showToast]
+    [filteredItems, showToast, isEn]
   );
 
   const runEmptyFoldersScan = useCallback(async () => {
@@ -984,7 +1084,7 @@ export function App() {
       );
       setEmptyFoldersList(list);
     } catch (err) {
-      showToast(`Ошибка поиска пустых папок: ${String(err)}`);
+      showToast(String(err));
     } finally {
       setEmptyFoldersLoading(false);
     }
@@ -997,11 +1097,15 @@ export function App() {
       setEmptyFoldersList((prev) =>
         prev.filter((p) => !res.trashedPaths.includes(p))
       );
-      showToast(`Удалено пустых папок в корзину: ${res.trashedPaths.length}`);
+      const msg = isEn
+        ? `Deleted ${res.trashedPaths.length} empty folders`
+        : `Удалено пустых папок: ${res.trashedPaths.length}`;
+      showToast(msg);
+      appendLog("empty_folders", msg);
     } catch (err) {
-      showToast(`Ошибка удаления папок: ${String(err)}`);
+      showToast(String(err));
     }
-  }, [emptyFoldersList, showToast]);
+  }, [emptyFoldersList, showToast, appendLog, isEn]);
 
   const handleKeepAndNext = useCallback(() => {
     if (filteredItems.length === 0) return;
@@ -1009,6 +1113,27 @@ export function App() {
       activeIndex + 1 < filteredItems.length ? activeIndex + 1 : 0;
     setActiveId(filteredItems[nextIdx].id);
   }, [filteredItems, activeIndex]);
+
+  // Resizable right preview pane drag handler
+  const startSplitResize = (e: ReactMouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = settings.previewWidth || 440;
+
+    const onMove = (ev: MouseEvent) => {
+      const delta = startX - ev.clientX;
+      const next = Math.min(720, Math.max(320, startWidth + delta));
+      setSettings((prev) => ({ ...prev, previewWidth: next }));
+    };
+
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   useEffect(() => {
     if (
@@ -1018,7 +1143,8 @@ export function App() {
       quickFoldersOpen ||
       batchRenameOpen ||
       autoOrganizeOpen ||
-      emptyFoldersOpen
+      emptyFoldersOpen ||
+      logOpen
     ) {
       return;
     }
@@ -1079,6 +1205,7 @@ export function App() {
     batchRenameOpen,
     autoOrganizeOpen,
     emptyFoldersOpen,
+    logOpen,
     filteredItems,
     activeIndex,
     activeItem,
@@ -1096,8 +1223,21 @@ export function App() {
   );
 
   return (
-    <div className="app-shell">
+    <div
+      className="app-shell"
+      data-theme={settings.theme}
+      style={{
+        gridTemplateColumns: `264px 1fr 4px ${settings.previewWidth || 440}px`,
+      }}
+    >
       <Sidebar
+        lang={lang}
+        onToggleLang={() =>
+          setSettings((prev) => ({
+            ...prev,
+            language: prev.language === "ru" ? "en" : "ru",
+          }))
+        }
         folders={folders}
         selectedFolders={selectedFoldersSet}
         onToggleFolder={handleToggleFolder}
@@ -1109,6 +1249,7 @@ export function App() {
         }
         onScan={() => void runScanWithSettings(settings)}
         isScanning={isScanning}
+        scanProgress={scanProgress}
         isOcrRunning={isOcrRunning}
         activeCategory={activeCategory}
         onSelectCategory={(cat) => {
@@ -1130,7 +1271,9 @@ export function App() {
         rulesCount={
           settings.excludedFolders.length + settings.whitelistedPaths.length
         }
+        logCount={sessionLog.length}
         onOpenEmptyFolders={() => void runEmptyFoldersScan()}
+        onOpenLog={() => setLogOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenAbout={() => {
           setAboutOpen(true);
@@ -1141,9 +1284,14 @@ export function App() {
       />
 
       <MediaGrid
+        lang={lang}
         items={filteredItems}
         stats={stats}
         thumbMap={thumbMap}
+        cardSize={settings.cardSize}
+        onCardSizeChange={(cardSize) =>
+          setSettings((prev) => ({ ...prev, cardSize }))
+        }
         activeCategory={activeCategory}
         onSelectCategory={(cat) => {
           setActiveCategory(cat);
@@ -1187,7 +1335,14 @@ export function App() {
         }}
       />
 
+      <div
+        className="split-resizer"
+        onMouseDown={startSplitResize}
+        title={isEn ? "Drag to resize preview pane" : "Потяните, чтобы изменить ширину окна"}
+      />
+
       <PreviewPane
+        lang={lang}
         item={activeItem}
         duplicatePartners={duplicatePartners}
         checkedCount={checkedIds.size}
@@ -1200,6 +1355,7 @@ export function App() {
         onRenameItem={(it, newName) => void handleRenameSingle(it, newName)}
         onRotateImage={(it, cw) => void handleRotateImage(it, cw)}
         onCropImage={(it, x, y, w, h) => void handleCropImage(it, x, y, w, h)}
+        onStripExif={(it, comp) => void handleStripExif(it, comp)}
         onMoveToQuickFolder={handleMoveToQuickFolder}
         onOpenQuickFoldersConfig={() => setQuickFoldersOpen(true)}
         onTrashSingleOrChecked={() => {
@@ -1227,6 +1383,7 @@ export function App() {
 
       {focusOpen && filteredItems.length > 0 && (
         <FocusTriageModal
+          lang={lang}
           items={filteredItems}
           currentIndex={Math.max(0, activeIndex)}
           quickFolders={settings.quickFolders}
@@ -1242,12 +1399,14 @@ export function App() {
           onRenameCurrent={(item, newName) =>
             void handleRenameSingle(item, newName)
           }
+          onOpenDefault={(p) => void openWithDefaultApp(p)}
           onUndo={() => void handleUndo()}
         />
       )}
 
       {quickFoldersOpen && (
         <QuickFoldersModal
+          lang={lang}
           quickFolders={settings.quickFolders}
           onSave={(quickFolders) =>
             setSettings((prev) => ({ ...prev, quickFolders }))
@@ -1258,6 +1417,7 @@ export function App() {
 
       {batchRenameOpen && checkedItemsList.length > 0 && (
         <BatchRenameModal
+          lang={lang}
           items={checkedItemsList}
           onApply={(entries) => void handleBatchRename(entries)}
           onClose={() => setBatchRenameOpen(false)}
@@ -1266,9 +1426,8 @@ export function App() {
 
       {autoOrganizeOpen && (
         <AutoOrganizeModal
-          count={
-            checkedIds.size > 0 ? checkedIds.size : filteredItems.length
-          }
+          lang={lang}
+          count={checkedIds.size > 0 ? checkedIds.size : filteredItems.length}
           onConfirm={(mode) => void handleAutoOrganize(mode)}
           onClose={() => setAutoOrganizeOpen(false)}
         />
@@ -1276,6 +1435,7 @@ export function App() {
 
       {emptyFoldersOpen && (
         <EmptyFoldersModal
+          lang={lang}
           folders={emptyFoldersList}
           isScanning={emptyFoldersLoading}
           onRescan={() => void runEmptyFoldersScan()}
@@ -1284,11 +1444,25 @@ export function App() {
         />
       )}
 
+      {logOpen && (
+        <SessionLogModal
+          lang={lang}
+          entries={sessionLog}
+          onClose={() => setLogOpen(false)}
+        />
+      )}
+
       {settingsOpen && (
         <SettingsModal
           settings={settings}
+          onChangeLanguage={(language) =>
+            setSettings((prev) => ({ ...prev, language }))
+          }
+          onChangeTheme={(theme) => setSettings((prev) => ({ ...prev, theme }))}
           onAddExcludedFolder={async () => {
-            const chosen = await pickFolder("Исключить папку из сканирования");
+            const chosen = await pickFolder(
+              isEn ? "Exclude folder from scan" : "Исключить папку из сканирования"
+            );
             if (!chosen) return;
             setSettings((prev) => ({
               ...prev,
@@ -1320,12 +1494,21 @@ export function App() {
           onToggleEnableOcr={(val) =>
             setSettings((prev) => ({ ...prev, enableOcr: val }))
           }
+          onCacheCleared={(freed) => {
+            setThumbMap({});
+            showToast(
+              isEn
+                ? `Thumbnail cache cleared (${formatBytes(freed, "en")})`
+                : `Кэш миниатюр очищен (${formatBytes(freed, "ru")})`
+            );
+          }}
           onClose={() => setSettingsOpen(false)}
         />
       )}
 
       {aboutOpen && (
         <AboutModal
+          lang={lang}
           currentVersion={appVersion}
           updateStatus={updateStatus}
           updateInfo={updateInfo}

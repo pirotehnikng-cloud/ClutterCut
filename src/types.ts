@@ -1,9 +1,12 @@
+import type { Lang } from "./i18n";
+
 export type CategoryKey =
   | "all"
   | "screenshots"
   | "short_videos"
   | "memes_web"
   | "installers"
+  | "broken_temp"
   | "duplicates"
   | "documents"
   | "old"
@@ -12,6 +15,8 @@ export type CategoryKey =
 
 export type SortKey = "newest" | "largest" | "oldest" | "name";
 export type ViewMode = "grid" | "list";
+export type CardSize = "s" | "m" | "l";
+export type ThemeMode = "dark" | "light";
 
 export interface FolderOption {
   id: string;
@@ -20,18 +25,25 @@ export interface FolderOption {
   defaultSelected: boolean;
 }
 
+export interface ScanProgress {
+  phase: string;
+  processed: number;
+  total: number;
+}
+
 export interface MediaItem {
   id: string;
   name: string;
   path: string;
   folderName: string;
   ext: string;
-  mediaKind: "image" | "video" | "package";
+  mediaKind: "image" | "video" | "package" | "broken";
   category:
     | "screenshots"
     | "short_videos"
     | "memes_web"
     | "installers"
+    | "broken_temp"
     | "other_media";
   reason: string;
   sizeBytes: number;
@@ -59,6 +71,8 @@ export interface ScanStats {
   memesWebBytes: number;
   installersCount: number;
   installersBytes: number;
+  brokenTempCount: number;
+  brokenTempBytes: number;
   otherMediaCount: number;
   otherMediaBytes: number;
   duplicatesCount: number;
@@ -81,6 +95,11 @@ export interface OcrMatch {
 export interface ThumbResult {
   path: string;
   thumbPath: string;
+}
+
+export interface ThumbCacheStats {
+  fileCount: number;
+  totalBytes: number;
 }
 
 export interface ImageEditResult {
@@ -110,6 +129,10 @@ export interface AppSettings {
   includePackages: boolean;
   enableOcr: boolean;
   sortKey: SortKey;
+  language: Lang;
+  theme: ThemeMode;
+  cardSize: CardSize;
+  previewWidth: number;
 }
 
 export interface MoveEntry {
@@ -146,6 +169,13 @@ export type UndoAction =
       label: string;
       entries: RenameEntry[];
     };
+
+export interface SessionLogEntry {
+  id: string;
+  timestampMs: number;
+  kind: "trash" | "move" | "rename" | "edit" | "whitelist" | "empty_folders";
+  summary: string;
+}
 
 export interface FailedAction {
   path: string;

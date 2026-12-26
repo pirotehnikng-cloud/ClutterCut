@@ -1,8 +1,14 @@
+import type { Lang } from "../i18n";
 import type { CategoryKey } from "../types";
 
-export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 Б";
-  const units = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+export function formatBytes(bytes: number, lang: Lang = "ru"): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return lang === "en" ? "0 B" : "0 Б";
+  }
+  const units =
+    lang === "en"
+      ? ["B", "KB", "MB", "GB", "TB"]
+      : ["Б", "КБ", "МБ", "ГБ", "ТБ"];
   let value = bytes;
   let unitIndex = 0;
   while (value >= 1024 && unitIndex < units.length - 1) {
@@ -21,10 +27,10 @@ export function formatDuration(seconds: number | null): string {
   return `${mins}:${secs.toString().padStart(2, "0")}`;
 }
 
-export function formatDate(ms: number): string {
+export function formatDate(ms: number, lang: Lang = "ru"): string {
   if (!ms) return "—";
   try {
-    return new Intl.DateTimeFormat("ru-RU", {
+    return new Intl.DateTimeFormat(lang === "en" ? "en-US" : "ru-RU", {
       day: "2-digit",
       month: "short",
       year: "numeric",
@@ -36,58 +42,59 @@ export function formatDate(ms: number): string {
   }
 }
 
-export const CATEGORY_META: Record<
-  CategoryKey,
-  { label: string; hint: string; accentClass: string }
-> = {
-  all: {
-    label: "Все файлы",
-    hint: "Все найденные медиа, архивы и установщики",
-    accentClass: "text-slate-200",
-  },
-  screenshots: {
-    label: "Скриншоты",
-    hint: "Снимки экрана, PNG без метаданных камеры",
-    accentClass: "text-sky-400",
-  },
-  short_videos: {
-    label: "Короткие видео",
-    hint: "Клипы до 65 сек, кружочки и GIF-анимации",
-    accentClass: "text-violet-400",
-  },
-  memes_web: {
-    label: "Мемы и веб-хлам",
-    hint: "WebP, реакции, картинки из мессенджеров",
-    accentClass: "text-amber-400",
-  },
-  installers: {
-    label: "Установщики и архивы",
-    hint: "Скачанные .exe, .msi, .zip, .rar, .7z, .iso",
-    accentClass: "text-pink-400",
-  },
-  duplicates: {
-    label: "Дубликаты и похожие",
-    hint: "Точные копии (SHA-256) и визуально похожие (dHash)",
-    accentClass: "text-rose-400",
-  },
-  documents: {
-    label: "Похоже на документы",
-    hint: "Чеки, договоры и сканы с текстом (Windows OCR)",
-    accentClass: "text-teal-400",
-  },
-  old: {
-    label: "Забытые (> 90 дн.)",
-    hint: "Давно не изменявшиеся файлы",
-    accentClass: "text-orange-400",
-  },
-  large: {
-    label: "Крупные (≥ 25 МБ)",
-    hint: "Больше всего занимают место на диске",
-    accentClass: "text-emerald-400",
-  },
-  other_media: {
-    label: "Прочие фото и видео",
-    hint: "Обычные фотографии и длинные видео",
-    accentClass: "text-slate-300",
-  },
-};
+export function getCategoryMeta(
+  cat: CategoryKey,
+  lang: Lang = "ru"
+): { label: string; hint: string } {
+  if (lang === "en") {
+    switch (cat) {
+      case "all":
+        return { label: "All files", hint: "All found media, archives, and installers" };
+      case "screenshots":
+        return { label: "Screenshots", hint: "Screen captures and clipboard PNGs" };
+      case "short_videos":
+        return { label: "Short videos", hint: "Clips under 65s and animated GIFs" };
+      case "memes_web":
+        return { label: "Memes & Web", hint: "WebP, reactions, messenger images" };
+      case "installers":
+        return { label: "Installers & Archives", hint: "Downloaded .exe, .msi, .zip, .rar, .7z, .iso" };
+      case "broken_temp":
+        return { label: "Broken & Temp", hint: "0-byte files and incomplete .crdownload/.part/.tmp" };
+      case "duplicates":
+        return { label: "Duplicates & Similar", hint: "Exact copies (SHA-256) and visual matches (dHash)" };
+      case "documents":
+        return { label: "Likely Documents", hint: "Receipts, contracts, and text scans (Windows OCR)" };
+      case "old":
+        return { label: "Old (> 90 days)", hint: "Untouched for over 3 months" };
+      case "large":
+        return { label: "Large (>= 25 MB)", hint: "Biggest disk space consumers" };
+      case "other_media":
+        return { label: "Other media", hint: "Regular photos and longer videos" };
+    }
+  }
+
+  switch (cat) {
+    case "all":
+      return { label: "Все файлы", hint: "Все найденные медиа, архивы и установщики" };
+    case "screenshots":
+      return { label: "Скриншоты", hint: "Снимки экрана, PNG без метаданных камеры" };
+    case "short_videos":
+      return { label: "Короткие видео", hint: "Клипы до 65 сек, кружочки и GIF-анимации" };
+    case "memes_web":
+      return { label: "Мемы и веб-хлам", hint: "WebP, реакции, картинки из мессенджеров" };
+    case "installers":
+      return { label: "Установщики и архивы", hint: "Скачанные .exe, .msi, .zip, .rar, .7z, .iso" };
+    case "broken_temp":
+      return { label: "Битые и временные", hint: "Файлы 0 Б и недокачанные .crdownload/.part/.tmp" };
+    case "duplicates":
+      return { label: "Дубликаты и похожие", hint: "Точные копии (SHA-256) и визуально похожие (dHash)" };
+    case "documents":
+      return { label: "Похоже на документы", hint: "Чеки, договоры и сканы с текстом (Windows OCR)" };
+    case "old":
+      return { label: "Забытые (> 90 дн.)", hint: "Давно не изменявшиеся файлы" };
+    case "large":
+      return { label: "Крупные (≥ 25 МБ)", hint: "Больше всего занимают место на диске" };
+    case "other_media":
+      return { label: "Прочие фото и видео", hint: "Обычные фотографии и длинные видео" };
+  }
+}

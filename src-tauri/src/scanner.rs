@@ -7,7 +7,9 @@ use std::fs::{self, File};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::Emitter;
 use walkdir::{DirEntry, WalkDir};
 
 #[derive(Debug, Serialize)]
@@ -21,14 +23,22 @@ pub struct FolderOption {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ScanProgress {
+    pub phase: String,
+    pub processed: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MediaItem {
     pub id: String,
     pub name: String,
     pub path: String,
     pub folder_name: String,
     pub ext: String,
-    pub media_kind: String, // "image" | "video" | "package"
-    pub category: String,   // "screenshots" | "short_videos" | "memes_web" | "installers" | "other_media"
+    pub media_kind: String, // "image" | "video" | "package" | "broken"
+    pub category: String,   // "screenshots" | "short_videos" | "memes_web" | "installers" | "broken_temp" | "other_media"
     pub reason: String,
     pub size_bytes: u64,
     pub modified_ms: u64,
@@ -55,6 +65,8 @@ pub struct ScanStats {
     pub memes_web_bytes: u64,
     pub installers_count: usize,
     pub installers_bytes: u64,
+    pub broken_temp_count: usize,
+    pub broken_temp_bytes: u64,
     pub other_media_count: usize,
     pub other_media_bytes: u64,
     pub duplicates_count: usize,
@@ -114,7 +126,7 @@ pub fn get_default_folders() -> Vec<FolderOption> {
     };
 
     let downloads = dirs::download_dir();
-    push_if_exists("downloads", "Загрузки (Downloads)", downloads.clone(), true);
+    push_if_exists("downloads", "Downloads", downloads.clone(), true);
 
     if let Some(dl) = &downloads {
         push_if_exists(
@@ -125,12 +137,12 @@ pub fn get_default_folders() -> Vec<FolderOption> {
         );
     }
 
-    push_if_exists("desktop", "Рабочий стол", dirs::desktop_dir(), true);
+    push_if_exists("desktop", "Desktop", dirs::desktop_dir(), true);
 
     if let Some(pics) = dirs::picture_dir() {
         push_if_exists(
             "screenshots_en",
-            "Снимки экрана (Screenshots)",
+            "Screenshots",
             Some(pics.join("Screenshots")),
             true,
         );
@@ -141,13 +153,13 @@ pub fn get_default_folders() -> Vec<FolderOption> {
             true,
         );
         push_if_exists("whatsapp_pics", "WhatsApp", Some(pics.join("WhatsApp")), false);
-        push_if_exists("pictures", "Изображения", Some(pics), false);
+        push_if_exists("pictures", "Pictures", Some(pics), false);
     }
 
     if let Some(docs) = dirs::document_dir() {
         push_if_exists(
             "sharex",
-            "ShareX Скриншоты",
+            "ShareX Screenshots",
             Some(docs.join("ShareX").join("Screenshots")),
             false,
         );
@@ -155,14 +167,13 @@ pub fn get_default_folders() -> Vec<FolderOption> {
 
     let videos = dirs::video_dir();
     if let Some(v) = &videos {
-        push_if_exists("captures", "Клипы (Game Bar Captures)", Some(v.join("Captures")), false);
+        push_if_exists("captures", "Captures (Game Bar)", Some(v.join("Captures")), false);
     }
-    push_if_exists("videos", "Видео", videos, false);
+    push_if_exists("videos", "Videos", videos, false);
 
-    // Optional Steam screenshots discovery
     let steam_userdata = PathBuf::from(r"C:\Program Files (x86)\Steam\userdata");
     if steam_userdata.exists() {
-        push_if_exists("steam_userdata", "Steam Скриншоты", Some(steam_userdata), false);
+        push_if_exists("steam_userdata", "Steam Screenshots", Some(steam_userdata), false);
     }
 
     folders
@@ -212,6 +223,13 @@ fn is_package_ext(ext: &str) -> bool {
     )
 }
 
+fn is_temp_or_partial_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "crdownload" | "part" | "partial" | "tmp" | "temp" | "download" | "bak"
+    )
+}
+
 fn is_screen_resolution(w: u32, h: u32) -> bool {
     let common = [
         (1920, 1080),
@@ -227,7 +245,10 @@ fn is_screen_resolution(w: u32, h: u32) -> bool {
         (2880, 1800),
         (3024, 1964),
     ];
-    if common.iter().any(|&(cw, ch)| (cw == w && ch == h) || (cw == h && ch == w)) {
+    if common
+        .iter()
+        .any(|&(cw, ch)| (cw == w && ch == h) || (cw == h && ch == w))
+    {
         return true;
     }
     if h >= 1000 && w >= 450 && h as f64 / (w as f64) >= 1.72 {
@@ -359,6 +380,10 @@ fn sha256_file(path: &Path) -> Option<String> {
 
 fn compute_dhash(path: &Path) -> Option<u64> {
     let img = image::open(path).ok()?;
+    compute_dhash_from_image(&img)
+}
+
+fn compute_dhash_from_image(img: &image::DynamicImage) -> Option<u64> {
     let small = img.resize_exact(9, 8, FilterType::Triangle).to_luma8();
     let mut hash: u64 = 0;
     for y in 0..8 {
@@ -383,11 +408,21 @@ fn classify_item(
     dims: Option<(u32, u32)>,
     duration_secs: Option<f64>,
 ) -> (&'static str, String) {
+    if media_kind == "broken" {
+        if size_bytes == 0 {
+            return ("broken_temp", "Пустой файл (0 Б)".to_string());
+        }
+        return (
+            "broken_temp",
+            format!("Незавершённый / временный файл (.{ext})"),
+        );
+    }
+
     if media_kind == "package" {
         if matches!(ext, "exe" | "msi" | "msix") {
-            return ("installers", format!("Установщик программы (.{ext})"));
+            return ("installers", format!("Установщик (.{ext})"));
         }
-        return ("installers", format!("Архив или образ (.{ext})"));
+        return ("installers", format!("Архив / образ (.{ext})"));
     }
 
     if media_kind == "video" {
@@ -398,10 +433,7 @@ fn classify_item(
                     format!("Короткий ролик ({:.0} сек)", dur.round()),
                 );
             }
-            return (
-                "other_media",
-                format!("Видео ({:.1} мин)", dur / 60.0),
-            );
+            return ("other_media", format!("Видео ({:.1} мин)", dur / 60.0));
         }
         if size_bytes <= 35 * 1024 * 1024 {
             return (
@@ -426,14 +458,19 @@ fn classify_item(
         "flameshot",
         "clipboard",
     ];
-    if screenshot_keywords
-        .iter()
-        .any(|k| name_lower.contains(k) || path_lower.contains("\\screenshots\\") || path_lower.contains("\\снимки экрана\\"))
-    {
+    if screenshot_keywords.iter().any(|k| {
+        name_lower.contains(k)
+            || path_lower.contains("\\screenshots\\")
+            || path_lower.contains("\\снимки экрана\\")
+    }) {
         return ("screenshots", "По имени/папке скриншота".to_string());
     }
 
-    if ext == "png" && (stem_lower == "image" || stem_lower.starts_with("image (") || stem_lower.starts_with("pasted")) {
+    if ext == "png"
+        && (stem_lower == "image"
+            || stem_lower.starts_with("image (")
+            || stem_lower.starts_with("pasted"))
+    {
         return ("screenshots", "PNG из буфера / браузера".to_string());
     }
 
@@ -497,7 +534,30 @@ impl Dsu {
     }
 }
 
+struct CandidateEntry {
+    path_str: String,
+    path_key: String,
+    ext: String,
+    media_kind: String,
+    size_bytes: u64,
+    modified_ms: u64,
+}
+
+fn emit_progress(app: Option<&tauri::AppHandle>, phase: &str, processed: usize, total: usize) {
+    if let Some(handle) = app {
+        let _ = handle.emit(
+            "scan-progress",
+            ScanProgress {
+                phase: phase.to_string(),
+                processed,
+                total,
+            },
+        );
+    }
+}
+
 pub fn scan_folders(
+    app: Option<&tauri::AppHandle>,
     paths: Vec<String>,
     include_subfolders: bool,
     include_packages: bool,
@@ -525,7 +585,9 @@ pub fn scan_folders(
 
     let mut seen_paths = HashSet::new();
     let mut scanned_folders = Vec::new();
-    let mut items = Vec::new();
+    let mut candidates = Vec::new();
+
+    emit_progress(app, "walk", 0, 0);
 
     for raw_folder in paths {
         let trimmed = raw_folder.trim();
@@ -568,7 +630,19 @@ pub fn scan_folders(
                 .map(|e| e.to_lowercase())
                 .unwrap_or_default();
 
-            let media_kind = if is_image_ext(&ext) {
+            let meta = match entry.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let size_bytes = meta.len();
+
+            let media_kind = if is_temp_or_partial_ext(&ext) {
+                "broken"
+            } else if size_bytes == 0
+                && (is_image_ext(&ext) || is_video_ext(&ext) || (include_packages && is_package_ext(&ext)))
+            {
+                "broken"
+            } else if is_image_ext(&ext) {
                 "image"
             } else if is_video_ext(&ext) {
                 "video"
@@ -578,15 +652,6 @@ pub fn scan_folders(
                 continue;
             };
 
-            let meta = match entry.metadata() {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            let size_bytes = meta.len();
-            if size_bytes == 0 {
-                continue;
-            }
-
             let modified_ms = meta
                 .modified()
                 .ok()
@@ -594,18 +659,43 @@ pub fn scan_folders(
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0);
 
-            let dims = if media_kind == "image" {
+            candidates.push(CandidateEntry {
+                path_str,
+                path_key,
+                ext,
+                media_kind: media_kind.to_string(),
+                size_bytes,
+                modified_ms,
+            });
+            if candidates.len() % 250 == 0 {
+                emit_progress(app, "walk", candidates.len(), 0);
+            }
+        }
+    }
+
+    let total_candidates = candidates.len();
+    emit_progress(app, "metadata", 0, total_candidates);
+    let processed_counter = AtomicUsize::new(0);
+
+    // Parallel metadata extraction (dimensions, MP4 duration, classification)
+    let mut items: Vec<MediaItem> = candidates
+        .into_par_iter()
+        .map(|cand| {
+            let path = Path::new(&cand.path_str);
+            let dims = if cand.media_kind == "image" && cand.size_bytes > 0 {
                 image::image_dimensions(path).ok()
             } else {
                 None
             };
 
-            let duration_secs =
-                if media_kind == "video" && matches!(ext.as_str(), "mp4" | "mov" | "m4v") {
-                    read_mp4_duration_secs(path)
-                } else {
-                    None
-                };
+            let duration_secs = if cand.media_kind == "video"
+                && cand.size_bytes > 0
+                && matches!(cand.ext.as_str(), "mp4" | "mov" | "m4v")
+            {
+                read_mp4_duration_secs(path)
+            } else {
+                None
+            };
 
             let name = path
                 .file_name()
@@ -623,34 +713,40 @@ pub fn scan_folders(
                 .parent()
                 .and_then(|p| p.file_name())
                 .and_then(|n| n.to_str())
-                .unwrap_or("Папка")
+                .unwrap_or("Folder")
                 .to_string();
 
             let (category, reason) = classify_item(
-                &path_key,
+                &cand.path_key,
                 &name_lower,
                 &stem_lower,
-                &ext,
-                media_kind,
-                size_bytes,
+                &cand.ext,
+                &cand.media_kind,
+                cand.size_bytes,
                 dims,
                 duration_secs,
             );
 
-            let is_old = modified_ms > 0 && now_ms.saturating_sub(modified_ms) > ninety_days_ms;
-            let is_large = size_bytes >= 25 * 1024 * 1024;
+            let is_old =
+                cand.modified_ms > 0 && now_ms.saturating_sub(cand.modified_ms) > ninety_days_ms;
+            let is_large = cand.size_bytes >= 25 * 1024 * 1024;
 
-            items.push(MediaItem {
-                id: path_str.clone(),
+            let done = processed_counter.fetch_add(1, Ordering::Relaxed) + 1;
+            if done % 100 == 0 || done == total_candidates {
+                emit_progress(app, "metadata", done, total_candidates);
+            }
+
+            MediaItem {
+                id: cand.path_str.clone(),
                 name,
-                path: path_str,
+                path: cand.path_str,
                 folder_name,
-                ext,
-                media_kind: media_kind.to_string(),
+                ext: cand.ext,
+                media_kind: cand.media_kind,
                 category: category.to_string(),
                 reason,
-                size_bytes,
-                modified_ms,
+                size_bytes: cand.size_bytes,
+                modified_ms: cand.modified_ms,
                 width: dims.map(|d| d.0),
                 height: dims.map(|d| d.1),
                 duration_secs,
@@ -659,24 +755,27 @@ pub fn scan_folders(
                 duplicate_group: None,
                 is_old,
                 is_large,
-            });
+            }
+        })
+        .collect();
+
+    // 1. Exact duplicate detection (SHA-256 for matching byte-size buckets > 0)
+    emit_progress(app, "duplicates", 0, items.len());
+    let mut size_buckets: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (idx, item) in items.iter().enumerate() {
+        if item.size_bytes > 0 {
+            size_buckets.entry(item.size_bytes).or_default().push(idx);
         }
     }
 
-    // 1. Exact duplicate detection (SHA-256 for matching byte-size buckets)
-    let mut size_buckets: HashMap<u64, Vec<usize>> = HashMap::new();
-    for (idx, item) in items.iter().enumerate() {
-        size_buckets.entry(item.size_bytes).or_default().push(idx);
-    }
-
-    let candidate_indices: Vec<usize> = size_buckets
+    let exact_candidates: Vec<usize> = size_buckets
         .values()
         .filter(|indices| indices.len() >= 2)
         .flatten()
         .copied()
         .collect();
 
-    let hashed_pairs: Vec<(usize, Option<String>)> = candidate_indices
+    let hashed_pairs: Vec<(usize, Option<String>)> = exact_candidates
         .par_iter()
         .map(|&idx| (idx, sha256_file(Path::new(&items[idx].path))))
         .collect();
@@ -698,16 +797,16 @@ pub fn scan_folders(
         }
     }
 
-    // 2. Perceptual visual similarity detection (dHash) for images <= 15 MB
+    // 2. Scalable perceptual visual similarity detection (multi-index 16-bit band dHash)
     let dhash_targets: Vec<usize> = items
         .iter()
         .enumerate()
         .filter(|(_, item)| {
             item.media_kind == "image"
+                && item.size_bytes > 0
                 && item.size_bytes <= 15 * 1024 * 1024
                 && matches!(item.ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp")
         })
-        .take(1800)
         .map(|(idx, _)| idx)
         .collect();
 
@@ -717,12 +816,36 @@ pub fn scan_folders(
         .collect();
 
     if dhashes.len() >= 2 {
+        // Multi-index buckets across 4 x 16-bit slices (eliminates O(N^2) blowup on 10k+ photos)
+        let mut bands: [HashMap<u16, Vec<usize>>; 4] = [
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+        ];
+        for (pos, &(_, h)) in dhashes.iter().enumerate() {
+            for (b, map) in bands.iter_mut().enumerate() {
+                let slice = ((h >> (b * 16)) & 0xFFFF) as u16;
+                map.entry(slice).or_default().push(pos);
+            }
+        }
+
         let mut dsu = Dsu::new(dhashes.len());
-        for i in 0..dhashes.len() {
-            let hi = dhashes[i].1;
-            for j in (i + 1)..dhashes.len() {
-                if (hi ^ dhashes[j].1).count_ones() <= 5 {
-                    dsu.union(i, j);
+        let mut seen_candidates = HashSet::new();
+        for (i, &(_, hi)) in dhashes.iter().enumerate() {
+            seen_candidates.clear();
+            for (b, map) in bands.iter().enumerate() {
+                let slice = ((hi >> (b * 16)) & 0xFFFF) as u16;
+                if let Some(bucket) = map.get(&slice) {
+                    // Guard against huge uniform-color buckets (e.g. solid black frames)
+                    for &j in bucket.iter().take(64) {
+                        if j > i && seen_candidates.insert(j) {
+                            let hj = dhashes[j].1;
+                            if (hi ^ hj).count_ones() <= 5 {
+                                dsu.union(i, j);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -758,7 +881,6 @@ pub fn scan_folders(
         }
     }
 
-    // Sort newest first by default
     items.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
 
     let mut stats = ScanStats {
@@ -772,6 +894,8 @@ pub fn scan_folders(
         memes_web_bytes: 0,
         installers_count: 0,
         installers_bytes: 0,
+        broken_temp_count: 0,
+        broken_temp_bytes: 0,
         other_media_count: 0,
         other_media_bytes: 0,
         duplicates_count: 0,
@@ -798,6 +922,10 @@ pub fn scan_folders(
                 stats.installers_count += 1;
                 stats.installers_bytes += item.size_bytes;
             }
+            "broken_temp" => {
+                stats.broken_temp_count += 1;
+                stats.broken_temp_bytes += item.size_bytes;
+            }
             _ => {
                 stats.other_media_count += 1;
                 stats.other_media_bytes += item.size_bytes;
@@ -808,6 +936,8 @@ pub fn scan_folders(
             stats.duplicates_bytes += item.size_bytes;
         }
     }
+
+    emit_progress(app, "done", items.len(), items.len());
 
     ScanResult {
         items,
@@ -875,6 +1005,35 @@ pub fn reveal_in_explorer(path: &str) -> Result<(), String> {
     }
 }
 
+pub fn open_recycle_bin() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer")
+            .arg("shell:RecycleBinFolder")
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = dirs::home_dir() {
+            Command::new("open")
+                .arg(home.join(".Trash"))
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg("trash:///")
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
 pub fn move_files_to_folder(
     paths: Vec<String>,
     target_dir: &str,
@@ -889,7 +1048,7 @@ pub fn move_files_to_folder(
                     .into_iter()
                     .map(|p| FailedAction {
                         path: p,
-                        error: format!("Не удалось создать папку: {e}"),
+                        error: format!("Failed to create folder: {e}"),
                     })
                     .collect(),
             };
@@ -906,7 +1065,7 @@ pub fn move_files_to_folder(
             None => {
                 failed.push(FailedAction {
                     path: raw,
-                    error: "Некорректное имя файла".to_string(),
+                    error: "Invalid filename".to_string(),
                 });
                 continue;
             }
@@ -1003,11 +1162,11 @@ pub struct AutoOrganizeInput {
 fn move_file_with_collision(src: &Path, target_dir: &Path) -> Result<PathBuf, String> {
     if !target_dir.exists() {
         fs::create_dir_all(target_dir)
-            .map_err(|e| format!("Не удалось создать папку {}: {e}", target_dir.display()))?;
+            .map_err(|e| format!("Failed to create {}: {e}", target_dir.display()))?;
     }
     let file_name = src
         .file_name()
-        .ok_or_else(|| "Некорректное имя файла".to_string())?;
+        .ok_or_else(|| "Invalid filename".to_string())?;
     let mut dest = target_dir.join(file_name);
     if dest.exists() {
         let stem = src
@@ -1063,7 +1222,7 @@ pub fn restore_moved_files(entries: Vec<MoveEntry>) -> DetailedMoveResult {
         let Some(parent) = orig.parent() else {
             failed.push(FailedAction {
                 path: entry.to,
-                error: "Не удалось определить исходную папку".to_string(),
+                error: "Could not resolve original parent folder".to_string(),
             });
             continue;
         };
@@ -1077,10 +1236,7 @@ pub fn restore_moved_files(entries: Vec<MoveEntry>) -> DetailedMoveResult {
             }
         }
         let target_dest = if orig.exists() {
-            match move_file_with_collision(src, parent) {
-                Ok(d) => Ok(d),
-                Err(e) => Err(e),
-            }
+            move_file_with_collision(src, parent)
         } else {
             fs::rename(src, orig)
                 .or_else(|_| {
@@ -1109,10 +1265,10 @@ pub fn restore_moved_files(entries: Vec<MoveEntry>) -> DetailedMoveResult {
 fn validate_file_name(name: &str) -> Result<String, String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
-        return Err("Имя файла не может быть пустым".to_string());
+        return Err("File name cannot be empty".to_string());
     }
     if trimmed.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
-        return Err("Имя содержит недопустимые символы".to_string());
+        return Err("File name contains invalid characters".to_string());
     }
     Ok(trimmed.to_string())
 }
@@ -1122,7 +1278,7 @@ pub fn rename_single_file(old_path: &str, new_name: &str) -> Result<RenameEntry,
     let src = Path::new(old_path);
     let parent = src
         .parent()
-        .ok_or_else(|| "Не удалось определить папку файла".to_string())?;
+        .ok_or_else(|| "Could not determine parent folder".to_string())?;
     let dest = parent.join(&clean_name);
 
     if src == dest {
@@ -1133,16 +1289,16 @@ pub fn rename_single_file(old_path: &str, new_name: &str) -> Result<RenameEntry,
             new_folder_name: parent
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or("Папка")
+                .unwrap_or("Folder")
                 .to_string(),
         });
     }
 
     if dest.exists() {
-        return Err(format!("Файл «{clean_name}» уже существует в этой папке"));
+        return Err(format!("File «{clean_name}» already exists in this folder"));
     }
 
-    fs::rename(src, &dest).map_err(|e| format!("Не удалось переименовать: {e}"))?;
+    fs::rename(src, &dest).map_err(|e| format!("Failed to rename: {e}"))?;
     Ok(RenameEntry {
         old_path: old_path.to_string(),
         new_path: dest.to_string_lossy().to_string(),
@@ -1150,7 +1306,7 @@ pub fn rename_single_file(old_path: &str, new_name: &str) -> Result<RenameEntry,
         new_folder_name: parent
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("Папка")
+            .unwrap_or("Folder")
             .to_string(),
     })
 }
@@ -1174,10 +1330,9 @@ pub fn batch_rename_files(entries: Vec<BatchRenameInput>) -> BatchRenameResult {
 
 fn year_month_from_ms(ms: u64) -> String {
     if ms == 0 {
-        return "Без даты".to_string();
+        return "Undated".to_string();
     }
     let days = (ms / 1000 / 86400) as i64;
-    // Civil-from-days algorithm (Howard Hinnant)
     let z = days + 719468;
     let era = if z >= 0 { z } else { z - 146096 } / 146097;
     let doe = (z - era * 146097) as u64;
@@ -1194,24 +1349,28 @@ pub fn auto_organize_files(
     inputs: Vec<AutoOrganizeInput>,
     target_root: &str,
     mode: &str,
+    lang: &str,
 ) -> DetailedMoveResult {
     let root = Path::new(target_root);
     let mut moved = Vec::new();
     let mut failed = Vec::new();
+    let is_en = lang == "en";
 
     for item in inputs {
         let subfolder = if mode == "by_month" {
             year_month_from_ms(item.modified_ms)
         } else if item.is_document_likely {
-            "Документы".to_string()
+            (if is_en { "Documents" } else { "Документы" }).to_string()
         } else {
             match item.category.as_str() {
-                "screenshots" => "Скриншоты".to_string(),
-                "short_videos" => "Короткие видео".to_string(),
-                "memes_web" => "Мемы и картинки".to_string(),
-                "installers" => "Установщики и архивы".to_string(),
-                _ => "Прочие медиа".to_string(),
+                "screenshots" => if is_en { "Screenshots" } else { "Скриншоты" },
+                "short_videos" => if is_en { "Short Videos" } else { "Короткие видео" },
+                "memes_web" => if is_en { "Memes & Web" } else { "Мемы и картинки" },
+                "installers" => if is_en { "Installers & Archives" } else { "Установщики и архивы" },
+                "broken_temp" => if is_en { "Broken & Temp" } else { "Битые и временные" },
+                _ => if is_en { "Other Media" } else { "Прочие медиа" },
             }
+            .to_string()
         };
 
         let target_dir = root.join(subfolder);
@@ -1313,11 +1472,11 @@ pub fn install_app_update(
         if !download_url.starts_with("https://github.com/")
             && !download_url.starts_with("https://objects.githubusercontent.com/")
         {
-            return Err("Недоверенный URL обновления".to_string());
+            return Err("Untrusted update URL".to_string());
         }
 
         let current_exe =
-            std::env::current_exe().map_err(|e| format!("Не найден путь к приложению: {e}"))?;
+            std::env::current_exe().map_err(|e| format!("Current exe error: {e}"))?;
         let lower_name = asset_name.to_lowercase();
         let temp_dir = std::env::temp_dir();
 
@@ -1334,21 +1493,20 @@ pub fn install_app_update(
                     download_url,
                 ])
                 .status()
-                .map_err(|e| format!("Ошибка запуска curl.exe: {e}"))?;
+                .map_err(|e| format!("Failed to start curl.exe: {e}"))?;
             if !status.success() {
-                return Err("Не удалось скачать установщик с GitHub".to_string());
+                return Err("Failed to download installer from GitHub".to_string());
             }
             Command::new(&installer_path)
                 .spawn()
-                .map_err(|e| format!("Не удалось запустить установщик: {e}"))?;
+                .map_err(|e| format!("Failed to launch installer: {e}"))?;
             app.exit(0);
             return Ok(());
         }
 
-        // Portable self-replace flow
         let exe_dir = current_exe
             .parent()
-            .ok_or_else(|| "Не найдена папка приложения".to_string())?;
+            .ok_or_else(|| "Missing executable directory".to_string())?;
         let new_exe = exe_dir.join("ClutterCut.update.exe");
         let status = Command::new("curl.exe")
             .args([
@@ -1361,15 +1519,15 @@ pub fn install_app_update(
                 download_url,
             ])
             .status()
-            .map_err(|e| format!("Ошибка запуска curl.exe: {e}"))?;
+            .map_err(|e| format!("Failed to start curl.exe: {e}"))?;
         if !status.success() {
             let _ = fs::remove_file(&new_exe);
-            return Err("Не удалось скачать обновление с GitHub".to_string());
+            return Err("Failed to download update from GitHub".to_string());
         }
         let downloaded_size = fs::metadata(&new_exe).map(|m| m.len()).unwrap_or(0);
         if downloaded_size < 1_000_000 {
             let _ = fs::remove_file(&new_exe);
-            return Err("Скачанный файл обновления повреждён".to_string());
+            return Err("Downloaded update file is incomplete".to_string());
         }
 
         let bat_path = temp_dir.join("cluttercut_self_update.cmd");
@@ -1387,12 +1545,12 @@ pub fn install_app_update(
              del \"%~f0\"\r\n"
         );
         fs::write(&bat_path, script)
-            .map_err(|e| format!("Не удалось создать скрипт обновления: {e}"))?;
+            .map_err(|e| format!("Failed to write updater script: {e}"))?;
 
         Command::new("cmd")
             .args(["/C", "start", "", "/MIN", &bat_path.to_string_lossy()])
             .spawn()
-            .map_err(|e| format!("Не удалось запустить скрипт обновления: {e}"))?;
+            .map_err(|e| format!("Failed to launch updater script: {e}"))?;
 
         app.exit(0);
         return Ok(());
@@ -1401,6 +1559,121 @@ pub fn install_app_update(
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (app, download_url, asset_name);
-        Err("Авто-обновление пока поддерживается только на Windows".to_string())
+        Err("Auto-update is currently supported on Windows only".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{DynamicImage, GenericImageView, Rgba};
+    use std::io::Cursor;
+
+    #[test]
+    fn test_year_month_from_ms() {
+        // 2026-12-26T00:00:00Z -> 1798243200s -> 1798243200000ms
+        assert_eq!(year_month_from_ms(1_798_243_200_000), "2026-12");
+        assert_eq!(year_month_from_ms(0), "Undated");
+    }
+
+    #[test]
+    fn test_validate_file_name() {
+        assert!(validate_file_name("photo_01.png").is_ok());
+        assert!(validate_file_name("   ").is_err());
+        assert!(validate_file_name("bad/name.png").is_err());
+        assert!(validate_file_name("bad:name.png").is_err());
+    }
+
+    #[test]
+    fn test_classify_categories() {
+        let (cat1, _) = classify_item(
+            "c:\\users\\u\\downloads\\screenshot_2026.png",
+            "screenshot_2026.png",
+            "screenshot_2026",
+            "png",
+            "image",
+            120_000,
+            Some((1920, 1080)),
+            None,
+        );
+        assert_eq!(cat1, "screenshots");
+
+        let (cat2, _) = classify_item(
+            "c:\\users\\u\\downloads\\clip.mp4",
+            "clip.mp4",
+            "clip",
+            "mp4",
+            "video",
+            5_000_000,
+            None,
+            Some(18.0),
+        );
+        assert_eq!(cat2, "short_videos");
+
+        let (cat3, _) = classify_item(
+            "c:\\users\\u\\downloads\\setup.exe",
+            "setup.exe",
+            "setup",
+            "exe",
+            "package",
+            45_000_000,
+            None,
+            None,
+        );
+        assert_eq!(cat3, "installers");
+
+        let (cat4, _) = classify_item(
+            "c:\\users\\u\\downloads\\file.crdownload",
+            "file.crdownload",
+            "file",
+            "crdownload",
+            "broken",
+            1024,
+            None,
+            None,
+        );
+        assert_eq!(cat4, "broken_temp");
+    }
+
+    #[test]
+    fn test_synthetic_mp4_mvhd_duration() {
+        // Build minimal moov -> mvhd (version 0: timescale=1000, duration=42500 => 42.5s)
+        let mut mvhd_payload = vec![0u8; 20];
+        mvhd_payload[0] = 0; // version 0
+        mvhd_payload[12..16].copy_from_slice(&1000u32.to_be_bytes());
+        mvhd_payload[16..20].copy_from_slice(&42500u32.to_be_bytes());
+
+        let mvhd_size = (8 + mvhd_payload.len()) as u32;
+        let moov_size = 8 + mvhd_size;
+
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&moov_size.to_be_bytes());
+        buf.extend_from_slice(b"moov");
+        buf.extend_from_slice(&mvhd_size.to_be_bytes());
+        buf.extend_from_slice(b"mvhd");
+        buf.extend_from_slice(&mvhd_payload);
+
+        let len = buf.len() as u64;
+        let mut cursor = Cursor::new(buf);
+        let dur = find_mvhd_duration(&mut cursor, 0, len).expect("duration parsed");
+        assert!((dur - 42.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_dhash_similarity() {
+        let mut img_a = DynamicImage::new_rgba8(64, 64);
+        let mut img_b = DynamicImage::new_rgba8(64, 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                let lum = ((x * 4) % 255) as u8;
+                img_a.as_mut_rgba8().unwrap().put_pixel(x, y, Rgba([lum, lum, lum, 255]));
+                let lum2 = lum.saturating_add(2);
+                img_b.as_mut_rgba8().unwrap().put_pixel(x, y, Rgba([lum2, lum2, lum2, 255]));
+            }
+        }
+        assert_eq!(img_a.dimensions(), (64, 64));
+        let ha = compute_dhash_from_image(&img_a).unwrap();
+        let hb = compute_dhash_from_image(&img_b).unwrap();
+        assert!((ha ^ hb).count_ones() <= 3);
     }
 }

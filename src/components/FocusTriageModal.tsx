@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
+  ExternalLink,
+  FileWarning,
+  Film,
   FolderInput,
   Package,
   Pencil,
@@ -11,10 +14,12 @@ import {
   X,
 } from "lucide-react";
 import { toMediaUrl } from "../api/tauri";
+import { UI_TEXT, type Lang } from "../i18n";
 import type { MediaItem, QuickFolder } from "../types";
 import { formatBytes, formatDuration } from "../utils/format";
 
 interface FocusTriageModalProps {
+  lang: Lang;
   items: MediaItem[];
   currentIndex: number;
   quickFolders: QuickFolder[];
@@ -26,10 +31,12 @@ interface FocusTriageModalProps {
   onMoveToQuickFolder: (item: MediaItem, folder: QuickFolder) => void;
   onWhitelistCurrent: (item: MediaItem) => void;
   onRenameCurrent: (item: MediaItem, newName: string) => void;
+  onOpenDefault: (path: string) => void;
   onUndo: () => void;
 }
 
 export function FocusTriageModal({
+  lang,
   items,
   currentIndex,
   quickFolders,
@@ -41,11 +48,14 @@ export function FocusTriageModal({
   onMoveToQuickFolder,
   onWhitelistCurrent,
   onRenameCurrent,
+  onOpenDefault,
   onUndo,
 }: FocusTriageModalProps) {
+  const t = UI_TEXT[lang];
   const item = items[currentIndex] ?? null;
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
+  const [videoErrId, setVideoErrId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const editing = Boolean(item && editingId === item.id);
 
@@ -116,7 +126,9 @@ export function FocusTriageModal({
 
   if (!item) return null;
 
-  const url = toMediaUrl(item.path);
+  const url = `${toMediaUrl(item.path)}${
+    item.path.startsWith("data:") ? "" : `?v=${item.modifiedMs}`
+  }`;
 
   return (
     <div className="focus-overlay">
@@ -160,14 +172,14 @@ export function FocusTriageModal({
                   setDraftName(item.name);
                   setEditingId(item.id);
                 }}
-                title="Переименовать (F2)"
+                title="F2"
               >
                 <span style={{ fontWeight: 600, fontSize: 14 }}>{item.name}</span>
                 <Pencil size={12} className="preview-edit-icon" />
               </div>
             )}
             <div style={{ fontSize: 11.5, color: "#94a3b8" }}>
-              {item.reason} · {formatBytes(item.sizeBytes)}
+              {item.reason} · {formatBytes(item.sizeBytes, lang)}
               {item.durationSecs !== null
                 ? ` · ${formatDuration(item.durationSecs)}`
                 : ""}
@@ -176,7 +188,7 @@ export function FocusTriageModal({
           {item.isDocumentLikely && (
             <span className="doc-warning" style={{ padding: "4px 10px" }}>
               <ShieldAlert size={13} />
-              {item.ocrHint ?? "Похоже на документ"}
+              {item.ocrHint ?? t.docBadge}
             </span>
           )}
         </div>
@@ -185,12 +197,12 @@ export function FocusTriageModal({
           {undoCount > 0 && (
             <button className="btn" onClick={onUndo}>
               <Undo2 size={14} />
-              Отменить (Ctrl+Z)
+              {t.undoBtn} (Ctrl+Z)
             </button>
           )}
           <button className="btn" onClick={onClose}>
             <X size={15} />
-            Выйти (Esc)
+            {t.exitEsc}
           </button>
         </div>
       </div>
@@ -199,12 +211,42 @@ export function FocusTriageModal({
         {item.mediaKind === "image" ? (
           <img src={url} alt={item.name} />
         ) : item.mediaKind === "video" ? (
-          <video key={item.path} src={url} controls autoPlay loop />
+          videoErrId === item.id ? (
+            <div className="package-preview">
+              <Film size={64} color="#a78bfa" />
+              <div style={{ fontWeight: 600 }}>{t.videoFallbackTitle}</div>
+              <button
+                type="button"
+                className="btn btn-cyan"
+                onClick={() => onOpenDefault(item.path)}
+              >
+                <ExternalLink size={14} />
+                {t.videoFallbackBtn}
+              </button>
+            </div>
+          ) : (
+            <video
+              key={item.path}
+              src={url}
+              controls
+              autoPlay
+              loop
+              onError={() => setVideoErrId(item.id)}
+            />
+          )
+        ) : item.mediaKind === "broken" ? (
+          <div className="package-preview">
+            <FileWarning size={72} color="#f87171" />
+            <div style={{ fontWeight: 700, fontSize: 20 }}>
+              {item.name} ({formatBytes(item.sizeBytes, lang)})
+            </div>
+            <div style={{ color: "#94a3b8", fontSize: 13 }}>{item.reason}</div>
+          </div>
         ) : (
           <div className="package-preview">
             <Package size={72} color="#f472b6" />
             <div style={{ fontWeight: 700, fontSize: 20 }}>
-              {item.name} ({formatBytes(item.sizeBytes)})
+              {item.name} ({formatBytes(item.sizeBytes, lang)})
             </div>
             <div style={{ color: "#94a3b8", fontSize: 13 }}>{item.reason}</div>
           </div>
@@ -236,7 +278,7 @@ export function FocusTriageModal({
             onClick={() => onTrashCurrent(item)}
           >
             <Trash2 size={16} />
-            В корзину (← / Del)
+            {t.toTrashBtn} (← / Del)
           </button>
 
           <button
@@ -245,7 +287,7 @@ export function FocusTriageModal({
             onClick={() => onMoveCurrent(item)}
           >
             <FolderInput size={16} />
-            Перенести (M)
+            {t.moveToBtn} (M)
           </button>
 
           <button
@@ -254,7 +296,7 @@ export function FocusTriageModal({
             onClick={() => onWhitelistCurrent(item)}
           >
             <ShieldCheck size={16} color="#34d399" />
-            В белый список (W)
+            {t.whitelistBtn} (W)
           </button>
 
           <button
@@ -263,7 +305,7 @@ export function FocusTriageModal({
             onClick={onKeepCurrent}
           >
             <CheckCircle2 size={16} />
-            Оставить (→ / Space)
+            {t.keepHot}
           </button>
         </div>
       </div>

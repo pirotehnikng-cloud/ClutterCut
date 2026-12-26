@@ -6,13 +6,16 @@ mod thumbs;
 use ocr::OcrMatch;
 use scanner::{
     auto_organize_files, batch_rename_files, find_empty_folders, install_app_update,
-    move_files_detailed, move_files_to_folder, open_file_default, rename_single_file,
-    restore_moved_files, reveal_in_explorer, scan_folders, trash_files, AutoOrganizeInput,
-    BatchRenameInput, BatchRenameResult, DetailedMoveResult, FolderOption, MoveEntry, MoveResult,
-    RenameEntry, ScanResult, TrashResult,
+    move_files_detailed, move_files_to_folder, open_file_default, open_recycle_bin,
+    rename_single_file, restore_moved_files, reveal_in_explorer, scan_folders, trash_files,
+    AutoOrganizeInput, BatchRenameInput, BatchRenameResult, DetailedMoveResult, FolderOption,
+    MoveEntry, MoveResult, RenameEntry, ScanResult, TrashResult,
 };
 use settings::{AppSettings, QuickFolder};
-use thumbs::{crop_image, ensure_thumbnails, rotate_image, ImageEditResult, ThumbResult};
+use thumbs::{
+    clean_image_metadata, clear_thumb_cache, crop_image, ensure_thumbnails, get_thumb_cache_stats,
+    rotate_image, ImageEditResult, ThumbCacheStats, ThumbResult,
+};
 
 #[tauri::command]
 fn get_default_folders() -> Vec<FolderOption> {
@@ -20,8 +23,8 @@ fn get_default_folders() -> Vec<FolderOption> {
 }
 
 #[tauri::command]
-fn get_suggested_quick_folders() -> Vec<QuickFolder> {
-    settings::get_suggested_quick_folders()
+fn get_suggested_quick_folders(lang: String) -> Vec<QuickFolder> {
+    settings::get_suggested_quick_folders(&lang)
 }
 
 #[tauri::command]
@@ -41,6 +44,7 @@ fn save_app_settings(app_settings: AppSettings) -> Result<(), String> {
 
 #[tauri::command]
 async fn scan_media_folders(
+    app: tauri::AppHandle,
     paths: Vec<String>,
     include_subfolders: bool,
     include_packages: bool,
@@ -49,6 +53,7 @@ async fn scan_media_folders(
 ) -> Result<ScanResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         scan_folders(
+            Some(&app),
             paths,
             include_subfolders,
             include_packages,
@@ -65,6 +70,16 @@ async fn generate_thumbnails(paths: Vec<String>) -> Result<Vec<ThumbResult>, Str
     tauri::async_runtime::spawn_blocking(move || ensure_thumbnails(paths))
         .await
         .map_err(|e| format!("Thumbnails task failed: {e}"))
+}
+
+#[tauri::command]
+fn thumb_cache_stats() -> ThumbCacheStats {
+    get_thumb_cache_stats()
+}
+
+#[tauri::command]
+fn prune_thumb_cache(max_age_days: Option<u64>) -> Result<u64, String> {
+    clear_thumb_cache(max_age_days)
 }
 
 #[tauri::command]
@@ -89,6 +104,11 @@ fn open_in_explorer(path: String) -> Result<(), String> {
 #[tauri::command]
 fn open_with_default_app(path: String) -> Result<(), String> {
     open_file_default(&path)
+}
+
+#[tauri::command]
+fn open_system_recycle_bin() -> Result<(), String> {
+    open_recycle_bin()
 }
 
 #[tauri::command]
@@ -138,10 +158,13 @@ async fn auto_organize(
     inputs: Vec<AutoOrganizeInput>,
     target_root: String,
     mode: String,
+    lang: String,
 ) -> Result<DetailedMoveResult, String> {
-    tauri::async_runtime::spawn_blocking(move || auto_organize_files(inputs, &target_root, &mode))
-        .await
-        .map_err(|e| format!("Auto-organize task failed: {e}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        auto_organize_files(inputs, &target_root, &mode, &lang)
+    })
+    .await
+    .map_err(|e| format!("Auto-organize task failed: {e}"))
 }
 
 #[tauri::command]
@@ -162,6 +185,13 @@ async fn crop_image_area(
     tauri::async_runtime::spawn_blocking(move || crop_image(&path, x, y, width, height))
         .await
         .map_err(|e| format!("Crop task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn strip_exif_image(path: String, compress_web: bool) -> Result<ImageEditResult, String> {
+    tauri::async_runtime::spawn_blocking(move || clean_image_metadata(&path, compress_web))
+        .await
+        .map_err(|e| format!("Metadata clean task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -200,10 +230,13 @@ pub fn run() {
             save_app_settings,
             scan_media_folders,
             generate_thumbnails,
+            thumb_cache_stats,
+            prune_thumb_cache,
             detect_documents_ocr,
             send_to_trash,
             open_in_explorer,
             open_with_default_app,
+            open_system_recycle_bin,
             organize_files,
             move_files_to_target,
             undo_moved_files,
@@ -212,6 +245,7 @@ pub fn run() {
             auto_organize,
             rotate_image_90,
             crop_image_area,
+            strip_exif_image,
             scan_empty_folders,
             trigger_app_update
         ])

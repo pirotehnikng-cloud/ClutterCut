@@ -1,28 +1,56 @@
-import { useEffect } from "react";
-import { FolderMinus, FolderPlus, ShieldCheck, Trash2, X } from "lucide-react";
-import type { AppSettings } from "../types";
+import { useEffect, useState } from "react";
+import {
+  FolderMinus,
+  FolderPlus,
+  HardDrive,
+  ShieldCheck,
+  Trash2,
+  X,
+} from "lucide-react";
+import { getThumbCacheStats, pruneThumbCache } from "../api/tauri";
+import { UI_TEXT, type Lang } from "../i18n";
+import type { AppSettings, ThemeMode, ThumbCacheStats } from "../types";
+import { formatBytes } from "../utils/format";
 
 interface SettingsModalProps {
   settings: AppSettings;
+  onChangeLanguage: (lang: Lang) => void;
+  onChangeTheme: (theme: ThemeMode) => void;
   onAddExcludedFolder: () => void;
   onRemoveExcludedFolder: (path: string) => void;
   onRemoveWhitelistPath: (path: string) => void;
   onClearWhitelist: () => void;
   onToggleIncludePackages: (val: boolean) => void;
   onToggleEnableOcr: (val: boolean) => void;
+  onCacheCleared: (freedBytes: number) => void;
   onClose: () => void;
 }
 
 export function SettingsModal({
   settings,
+  onChangeLanguage,
+  onChangeTheme,
   onAddExcludedFolder,
   onRemoveExcludedFolder,
   onRemoveWhitelistPath,
   onClearWhitelist,
   onToggleIncludePackages,
   onToggleEnableOcr,
+  onCacheCleared,
   onClose,
 }: SettingsModalProps) {
+  const t = UI_TEXT[settings.language];
+  const [cacheStats, setCacheStats] = useState<ThumbCacheStats>({
+    fileCount: 0,
+    totalBytes: 0,
+  });
+
+  useEffect(() => {
+    getThumbCacheStats()
+      .then(setCacheStats)
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -30,6 +58,12 @@ export function SettingsModal({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
+
+  const handleClearCache = async () => {
+    const freed = await pruneThumbCache();
+    setCacheStats({ fileCount: 0, totalBytes: 0 });
+    onCacheCleared(freed);
+  };
 
   return (
     <div
@@ -43,28 +77,74 @@ export function SettingsModal({
           type="button"
           className="icon-btn-sm about-close"
           onClick={onClose}
-          title="Закрыть (Esc)"
+          title={t.closeEsc}
         >
           <X size={18} />
         </button>
 
         <div>
           <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
-            Настройки и белый список
+            {t.settingsTitle}
           </h2>
-          <p style={{ margin: "4px 0 0", fontSize: 12, color: "#94a3b8" }}>
-            Параметры сохраняются автоматически между запусками ClutterCut.
+          <p style={{ margin: "4px 0 0", fontSize: 12, color: "var(--text-muted)" }}>
+            {t.settingsSubtitle}
           </p>
+        </div>
+
+        <div className="update-box">
+          <div className="settings-toggle">
+            <span style={{ fontWeight: 600, fontSize: 12.5 }}>{t.langLabel}</span>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                type="button"
+                className={`btn ${settings.language === "ru" ? "btn-cyan" : ""}`}
+                style={{ padding: "4px 10px", fontSize: 12 }}
+                onClick={() => onChangeLanguage("ru")}
+              >
+                Русский
+              </button>
+              <button
+                type="button"
+                className={`btn ${settings.language === "en" ? "btn-cyan" : ""}`}
+                style={{ padding: "4px 10px", fontSize: 12 }}
+                onClick={() => onChangeLanguage("en")}
+              >
+                English
+              </button>
+            </div>
+          </div>
+
+          <div className="settings-toggle">
+            <span style={{ fontWeight: 600, fontSize: 12.5 }}>{t.themeLabel}</span>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                type="button"
+                className={`btn ${settings.theme === "dark" ? "btn-cyan" : ""}`}
+                style={{ padding: "4px 10px", fontSize: 12 }}
+                onClick={() => onChangeTheme("dark")}
+              >
+                {t.themeDark}
+              </button>
+              <button
+                type="button"
+                className={`btn ${settings.theme === "light" ? "btn-cyan" : ""}`}
+                style={{ padding: "4px 10px", fontSize: 12 }}
+                onClick={() => onChangeTheme("light")}
+              >
+                {t.themeLight}
+              </button>
+            </div>
+          </div>
         </div>
 
         <div className="update-box">
           <label className="settings-toggle">
             <div>
               <div style={{ fontWeight: 600, fontSize: 12.5 }}>
-                Искать старые установщики и архивы
+                {t.includePackagesTitle}
               </div>
-              <div style={{ fontSize: 11.5, color: "#94a3b8" }}>
-                Показывать .exe, .msi, .zip, .rar, .7z, .iso в отдельной категории
+              <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                {t.includePackagesHint}
               </div>
             </div>
             <input
@@ -77,10 +157,10 @@ export function SettingsModal({
           <label className="settings-toggle">
             <div>
               <div style={{ fontWeight: 600, fontSize: 12.5 }}>
-                Защита документов (Windows OCR)
+                {t.ocrTitle}
               </div>
-              <div style={{ fontSize: 11.5, color: "#94a3b8" }}>
-                Локально распознаёт текст на скринах и фото, помечая чеки и паспорта
+              <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                {t.ocrHint}
               </div>
             </div>
             <input
@@ -89,13 +169,35 @@ export function SettingsModal({
               onChange={(e) => onToggleEnableOcr(e.target.checked)}
             />
           </label>
+
+          <div className="settings-toggle">
+            <div>
+              <div style={{ fontWeight: 600, fontSize: 12.5, display: "flex", alignItems: "center", gap: 6 }}>
+                <HardDrive size={14} color="#38bdf8" />
+                {t.thumbCacheTitle}
+              </div>
+              <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                {cacheStats.fileCount} {t.filesUnit} ·{" "}
+                {formatBytes(cacheStats.totalBytes, settings.language)}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn"
+              style={{ padding: "5px 10px", fontSize: 12 }}
+              onClick={() => void handleClearCache()}
+              disabled={cacheStats.fileCount === 0}
+            >
+              {t.clearCacheBtn}
+            </button>
+          </div>
         </div>
 
         <div className="update-box">
           <div className="update-box-header">
             <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
               <FolderMinus size={15} color="#f59e0b" />
-              Папки-исключения ({settings.excludedFolders.length})
+              {t.excludedFoldersTitle} ({settings.excludedFolders.length})
             </span>
             <button
               type="button"
@@ -104,13 +206,13 @@ export function SettingsModal({
               onClick={onAddExcludedFolder}
             >
               <FolderPlus size={13} />
-              Добавить
+              {t.addBtn}
             </button>
           </div>
 
           {settings.excludedFolders.length === 0 ? (
-            <div style={{ fontSize: 12, color: "#64748b" }}>
-              Нет исключённых папок. Добавьте каталоги с проектами или личными архивами, чтобы сканер их не трогал.
+            <div style={{ fontSize: 12, color: "var(--text-dim)" }}>
+              {t.noExcludedHint}
             </div>
           ) : (
             <div className="settings-list">
@@ -123,7 +225,6 @@ export function SettingsModal({
                     type="button"
                     className="icon-btn-sm"
                     onClick={() => onRemoveExcludedFolder(p)}
-                    title="Убрать из исключений"
                   >
                     <Trash2 size={13} />
                   </button>
@@ -137,7 +238,7 @@ export function SettingsModal({
           <div className="update-box-header">
             <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
               <ShieldCheck size={15} color="#34d399" />
-              Белый список файлов ({settings.whitelistedPaths.length})
+              {t.whitelistTitle} ({settings.whitelistedPaths.length})
             </span>
             {settings.whitelistedPaths.length > 0 && (
               <button
@@ -146,14 +247,14 @@ export function SettingsModal({
                 style={{ padding: "4px 9px", fontSize: 11.5 }}
                 onClick={onClearWhitelist}
               >
-                Очистить всё
+                {t.clearAllWhitelist}
               </button>
             )}
           </div>
 
           {settings.whitelistedPaths.length === 0 ? (
-            <div style={{ fontSize: 12, color: "#64748b" }}>
-              Отмечайте важные файлы кнопкой «В белый список» — программа больше никогда не предложит их удалить.
+            <div style={{ fontSize: 12, color: "var(--text-dim)" }}>
+              {t.noWhitelistHint}
             </div>
           ) : (
             <div className="settings-list">
@@ -166,7 +267,6 @@ export function SettingsModal({
                     type="button"
                     className="icon-btn-sm"
                     onClick={() => onRemoveWhitelistPath(p)}
-                    title="Вернуть в сканирование"
                   >
                     <Trash2 size={13} />
                   </button>

@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type WheelEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type MouseEvent,
+  type WheelEvent,
+} from "react";
 import {
   Check,
   CheckCircle2,
@@ -7,15 +15,19 @@ import {
   Columns2,
   Crop,
   ExternalLink,
+  FileWarning,
+  Film,
   FolderInput,
   FolderOpen,
   FolderPlus,
   Grid,
+  Minimize2,
   Package,
   Pencil,
   RotateCw,
   ShieldAlert,
   ShieldCheck,
+  ShieldOff,
   Sparkles,
   Trash2,
   X,
@@ -23,10 +35,12 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { toMediaUrl } from "../api/tauri";
+import { UI_TEXT, type Lang } from "../i18n";
 import type { MediaItem, QuickFolder } from "../types";
 import { formatBytes, formatDate, formatDuration } from "../utils/format";
 
 interface PreviewPaneProps {
+  lang: Lang;
   item: MediaItem | null;
   duplicatePartners: MediaItem[];
   checkedCount: number;
@@ -43,6 +57,7 @@ interface PreviewPaneProps {
     width: number,
     height: number
   ) => void;
+  onStripExif: (item: MediaItem, compressWeb: boolean) => void;
   onMoveToQuickFolder: (paths: string[], folder: QuickFolder) => void;
   onOpenQuickFoldersConfig: () => void;
   onTrashSingleOrChecked: () => void;
@@ -62,6 +77,7 @@ interface CropBox {
 }
 
 export function PreviewPane({
+  lang,
   item,
   duplicatePartners,
   checkedCount,
@@ -72,6 +88,7 @@ export function PreviewPane({
   onRenameItem,
   onRotateImage,
   onCropImage,
+  onStripExif,
   onMoveToQuickFolder,
   onOpenQuickFoldersConfig,
   onTrashSingleOrChecked,
@@ -82,6 +99,7 @@ export function PreviewPane({
   onReveal,
   onOpenDefault,
 }: PreviewPaneProps) {
+  const t = UI_TEXT[lang];
   const [checkerboard, setCheckerboard] = useState(false);
   const [compareState, setCompareState] = useState<{ forId: string; on: boolean }>({
     forId: "",
@@ -92,8 +110,8 @@ export function PreviewPane({
     idx: 0,
   });
   const [dragOverSlotId, setDragOverSlotId] = useState<string | null>(null);
+  const [videoErrorForId, setVideoErrorForId] = useState<string | null>(null);
 
-  // Zoom & Pan state scoped to item.id
   const [zoomState, setZoomState] = useState<{
     forId: string;
     scale: number;
@@ -103,7 +121,6 @@ export function PreviewPane({
   const [isPanning, setIsPanning] = useState(false);
   const panStartRef = useRef({ x: 0, y: 0, origX: 0, origY: 0 });
 
-  // Crop mode state scoped to item.id
   const [cropForId, setCropForId] = useState<string | null>(null);
   const [cropBox, setCropBox] = useState<CropBox | null>(null);
   const isCroppingDragRef = useRef(false);
@@ -136,7 +153,6 @@ export function PreviewPane({
     }
   };
 
-  // Match OCR doc hint to a quick folder if available
   const suggestedDocFolder = useMemo(() => {
     if (!item?.isDocumentLikely || quickFolders.length === 0) return null;
     const found = quickFolders.find((qf) => {
@@ -173,17 +189,12 @@ export function PreviewPane({
     return (
       <aside className="panel">
         <div className="preview-header">
-          <span style={{ fontWeight: 600 }}>Окно предпросмотра</span>
+          <span style={{ fontWeight: 600 }}>{t.previewHeaderEmpty}</span>
         </div>
         <div className="empty-state">
           <Sparkles size={32} color="#64748b" />
-          <div style={{ fontWeight: 600, color: "#cbd5e1" }}>
-            Выберите файл слева
-          </div>
-          <div style={{ maxWidth: 280, lineHeight: 1.5 }}>
-            Здесь сразу откроется картинка (с зумом), видео или карточка архива.
-            Работают стрелки, F2, клавиши 1–6 (быстрые папки) и Del.
-          </div>
+          <div style={{ fontWeight: 600 }}>{t.previewEmptyTitle}</div>
+          <div style={{ maxWidth: 280, lineHeight: 1.5 }}>{t.previewEmptyHint}</div>
         </div>
       </aside>
     );
@@ -211,6 +222,7 @@ export function PreviewPane({
       ? zoomState
       : { forId: item.id, scale: 1, panX: 0, panY: 0 };
   const isCropping = cropForId === item.id;
+  const videoFailed = videoErrorForId === item.id;
 
   const updateZoom = (nextScale: number, panX = zoom.panX, panY = zoom.panY) => {
     const clamped = Math.min(6, Math.max(1, Number(nextScale.toFixed(2))));
@@ -324,14 +336,14 @@ export function PreviewPane({
             <div
               className="preview-name-row"
               onClick={startEditing}
-              title="Нажмите или F2 для переименования"
+              title="F2"
             >
               <span className="preview-name-text">{item.name}</span>
               <Pencil size={12} className="preview-edit-icon" />
             </div>
           )}
-          <div style={{ fontSize: 11, color: "#64748b" }}>
-            {item.ext.toUpperCase()} · {formatBytes(item.sizeBytes)}
+          <div style={{ fontSize: 11, color: "var(--text-dim)" }}>
+            {item.ext.toUpperCase()} · {formatBytes(item.sizeBytes, lang)}
             {zoom.scale > 1 && ` · ${Math.round(zoom.scale * 100)}%`}
           </div>
         </div>
@@ -344,7 +356,7 @@ export function PreviewPane({
               onClick={() =>
                 setCompareState({ forId: item.id, on: !compareMode })
               }
-              title="Сравнить дубликаты бок о бок"
+              title={t.compareBtn}
             >
               <Columns2 size={14} />
               ({duplicatePartners.length})
@@ -357,7 +369,7 @@ export function PreviewPane({
                 className="btn"
                 style={{ padding: "5px 7px" }}
                 onClick={() => onRotateImage(item, true)}
-                title="Повернуть на 90° по часовой"
+                title="90°"
               >
                 <RotateCw size={14} />
               </button>
@@ -369,9 +381,25 @@ export function PreviewPane({
                   setCropBox(null);
                   setCropForId(isCropping ? null : item.id);
                 }}
-                title="Обрезать изображение"
+                title={t.crop}
               >
                 <Crop size={14} />
+              </button>
+              <button
+                className="btn"
+                style={{ padding: "5px 7px" }}
+                onClick={() => onStripExif(item, false)}
+                title={t.stripExifBtn}
+              >
+                <ShieldOff size={14} />
+              </button>
+              <button
+                className="btn"
+                style={{ padding: "5px 7px" }}
+                onClick={() => onStripExif(item, true)}
+                title={t.compressWebBtn}
+              >
+                <Minimize2 size={14} />
               </button>
             </>
           )}
@@ -381,10 +409,7 @@ export function PreviewPane({
               <button
                 className="btn"
                 style={{ padding: "5px 7px" }}
-                onClick={() =>
-                  updateZoom(zoom.scale > 1 ? 1 : 2)
-                }
-                title={zoom.scale > 1 ? "Сбросить зум" : "Увеличить (или колесо мыши)"}
+                onClick={() => updateZoom(zoom.scale > 1 ? 1 : 2)}
               >
                 {zoom.scale > 1 ? <ZoomOut size={14} /> : <ZoomIn size={14} />}
               </button>
@@ -392,7 +417,6 @@ export function PreviewPane({
                 className={`btn ${checkerboard ? "btn-cyan" : ""}`}
                 style={{ padding: "5px 7px" }}
                 onClick={() => setCheckerboard((v) => !v)}
-                title="Шахматный фон для прозрачных PNG"
               >
                 <Grid size={14} />
               </button>
@@ -403,7 +427,7 @@ export function PreviewPane({
 
       {isCropping && (
         <div className="crop-toolbar">
-          <span>Выделите область мышкой на картинке</span>
+          <span>{t.cropHint}</span>
           <div style={{ display: "flex", gap: 6 }}>
             <button
               type="button"
@@ -414,7 +438,7 @@ export function PreviewPane({
                 setCropBox(null);
               }}
             >
-              <X size={12} /> Отмена
+              <X size={12} /> {t.cancel}
             </button>
             <button
               type="button"
@@ -423,7 +447,7 @@ export function PreviewPane({
               disabled={!normalizedCrop || normalizedCrop.width < 8 || normalizedCrop.height < 8}
               onClick={applyCrop}
             >
-              <Check size={12} /> Обрезать
+              <Check size={12} /> {t.crop}
             </button>
           </div>
         </div>
@@ -433,8 +457,8 @@ export function PreviewPane({
         <div className="compare-stage">
           <div className="compare-col">
             <div className="compare-label">
-              <span>Текущий</span>
-              <strong>{formatBytes(item.sizeBytes)}</strong>
+              <span>{t.currentLabel}</span>
+              <strong>{formatBytes(item.sizeBytes, lang)}</strong>
             </div>
             <div className={`compare-media-box ${checkerboard ? "checkerboard" : ""}`}>
               {item.mediaKind === "image" ? (
@@ -454,16 +478,16 @@ export function PreviewPane({
                 style={{ padding: "4px 8px", fontSize: 11.5, marginTop: 4 }}
                 onClick={() => onTrashSpecific(item.path)}
               >
-                <Trash2 size={12} /> Удалить этот
+                <Trash2 size={12} /> {t.deleteThisBtn}
               </button>
             </div>
           </div>
 
           <div className="compare-col">
             <div className="compare-label">
-              <span>Копия</span>
+              <span>{t.copyLabel}</span>
               <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                <strong>{formatBytes(partner.sizeBytes)}</strong>
+                <strong>{formatBytes(partner.sizeBytes, lang)}</strong>
                 {duplicatePartners.length > 1 && (
                   <>
                     <button
@@ -525,7 +549,7 @@ export function PreviewPane({
                 style={{ padding: "4px 8px", fontSize: 11.5, marginTop: 4 }}
                 onClick={() => onTrashSpecific(partner.path)}
               >
-                <Trash2 size={12} /> Удалить копию
+                <Trash2 size={12} /> {t.deleteCopyBtn}
               </button>
             </div>
           </div>
@@ -550,11 +574,6 @@ export function PreviewPane({
             if (zoom.scale > 1) updateZoom(1);
             else onOpenDefault(item.path);
           }}
-          title={
-            item.mediaKind === "image"
-              ? "Колесо мыши — зум · Двойной клик — открыть внешней программой"
-              : "Двойной клик — открыть внешней программой"
-          }
         >
           {item.mediaKind === "image" ? (
             <div
@@ -587,47 +606,72 @@ export function PreviewPane({
               )}
             </div>
           ) : item.mediaKind === "video" ? (
-            <video
-              key={item.path}
-              src={mediaUrl}
-              controls
-              autoPlay
-              loop
-              muted
-              className="preview-media"
-            />
+            videoFailed ? (
+              <div className="package-preview">
+                <Film size={56} color="#a78bfa" />
+                <div style={{ fontWeight: 600, fontSize: 14, textAlign: "center" }}>
+                  {t.videoFallbackTitle}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-cyan"
+                  onClick={() => onOpenDefault(item.path)}
+                >
+                  <ExternalLink size={14} />
+                  {t.videoFallbackBtn}
+                </button>
+              </div>
+            ) : (
+              <video
+                key={item.path}
+                src={mediaUrl}
+                controls
+                autoPlay
+                loop
+                muted
+                onError={() => setVideoErrorForId(item.id)}
+                className="preview-media"
+              />
+            )
+          ) : item.mediaKind === "broken" ? (
+            <div className="package-preview">
+              <FileWarning size={56} color="#f87171" />
+              <div style={{ fontWeight: 700, fontSize: 16 }}>
+                .{item.ext.toUpperCase()} · {formatBytes(item.sizeBytes, lang)}
+              </div>
+              <div style={{ fontSize: 12, color: "var(--text-muted)", textAlign: "center", maxWidth: 260 }}>
+                {item.reason}
+              </div>
+            </div>
           ) : (
             <div className="package-preview">
               <Package size={56} color="#f472b6" />
               <div style={{ fontWeight: 700, fontSize: 16 }}>
-                .{item.ext.toUpperCase()} · {formatBytes(item.sizeBytes)}
+                .{item.ext.toUpperCase()} · {formatBytes(item.sizeBytes, lang)}
               </div>
               <div
                 style={{
                   maxWidth: 270,
                   fontSize: 12,
-                  color: "#94a3b8",
+                  color: "var(--text-muted)",
                   textAlign: "center",
                   lineHeight: 1.45,
                 }}
               >
-                {item.reason}. Если программа уже установлена или архив распакован,
-                файл обычно можно смело убрать в корзину.
+                {item.reason}
               </div>
             </div>
           )}
         </div>
       )}
 
-      {/* Quick Target Folders Dock */}
       <div className="qf-dock">
         <div className="qf-dock-header">
-          <span>Быстрый переброс (1–6 или Drag & Drop)</span>
+          <span>{t.quickDockTitle}</span>
           <button
             type="button"
             className="icon-btn-sm"
             onClick={onOpenQuickFoldersConfig}
-            title="Настроить или создать папки"
           >
             <FolderPlus size={14} />
           </button>
@@ -641,7 +685,7 @@ export function PreviewPane({
             onClick={onOpenQuickFoldersConfig}
           >
             <FolderPlus size={14} color="#38bdf8" />
-            Выбрать или создать папки (Мемы, Чеки, Работа...)
+            {t.quickDockSetup}
           </button>
         ) : (
           <div className="qf-grid">
@@ -652,7 +696,7 @@ export function PreviewPane({
                 className={`qf-btn ${
                   dragOverSlotId === qf.id ? "drag-over" : ""
                 }`}
-                title={`${qf.path}\nНажмите клавишу ${idx + 1} или перетащите файлы сюда`}
+                title={`${qf.path}`}
                 onClick={() => onMoveToQuickFolder([], qf)}
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -674,37 +718,33 @@ export function PreviewPane({
         <button className="btn btn-danger" onClick={onTrashSingleOrChecked}>
           <Trash2 size={15} />
           {checkedCount > 1
-            ? `В корзину (${checkedCount})`
-            : "В корзину (Del)"}
+            ? `${t.toTrashBtn} (${checkedCount})`
+            : t.toTrashHot}
         </button>
 
         <button className="btn btn-cyan" onClick={onKeepAndNext}>
           <CheckCircle2 size={15} />
-          Оставить (Space)
+          {t.keepHot}
         </button>
 
         <button className="btn" onClick={onMoveToFolder}>
           <FolderInput size={15} />
-          Перенести в...
+          {t.moveToBtn}
         </button>
 
-        <button
-          className="btn"
-          onClick={() => onWhitelist(item)}
-          title="Добавить в белый список и больше не считать мусором"
-        >
+        <button className="btn" onClick={() => onWhitelist(item)}>
           <ShieldCheck size={15} color="#34d399" />
-          В белый список
+          {t.whitelistBtn}
         </button>
 
         <button className="btn" onClick={() => onReveal(item.path)}>
           <FolderOpen size={15} />
-          В проводнике
+          {t.explorerBtn}
         </button>
 
         <button className="btn" onClick={() => onOpenDefault(item.path)}>
           <ExternalLink size={15} />
-          Открыть
+          {t.openBtn}
         </button>
       </div>
 
@@ -713,7 +753,7 @@ export function PreviewPane({
           <div className="doc-warning-row">
             <div className="doc-warning" style={{ flex: 1 }}>
               <ShieldAlert size={14} />
-              <span>{item.ocrHint ?? "Похоже на документ"}</span>
+              <span>{item.ocrHint ?? t.docBadge}</span>
             </div>
             {suggestedDocFolder && (
               <button
@@ -724,7 +764,7 @@ export function PreviewPane({
                   onMoveToQuickFolder([item.path], suggestedDocFolder)
                 }
               >
-                → В «{suggestedDocFolder.label}»
+                → {suggestedDocFolder.label}
               </button>
             )}
           </div>
@@ -734,20 +774,20 @@ export function PreviewPane({
           <Sparkles size={12} />
           {item.reason}
           {item.isDuplicate
-            ? " · Точный дубликат"
+            ? ` · ${t.exactDup}`
             : item.isSimilar
-            ? " · Визуально похоже"
+            ? ` · ${t.visualSim}`
             : ""}
         </div>
 
         <div className="meta-row">
-          <span className="meta-key">Папка</span>
+          <span className="meta-key">{t.folderLabel}</span>
           <span className="meta-val">{item.folderName}</span>
         </div>
 
         {item.width && item.height && (
           <div className="meta-row">
-            <span className="meta-key">Разрешение</span>
+            <span className="meta-key">{t.resolutionLabel}</span>
             <span className="meta-val">
               {item.width} × {item.height} px
             </span>
@@ -756,7 +796,7 @@ export function PreviewPane({
 
         {item.durationSecs !== null && (
           <div className="meta-row">
-            <span className="meta-key">Длительность</span>
+            <span className="meta-key">{t.durationLabel}</span>
             <span className="meta-val">
               {formatDuration(item.durationSecs)}
             </span>
@@ -764,15 +804,15 @@ export function PreviewPane({
         )}
 
         <div className="meta-row">
-          <span className="meta-key">Изменён</span>
-          <span className="meta-val">{formatDate(item.modifiedMs)}</span>
+          <span className="meta-key">{t.modifiedLabel}</span>
+          <span className="meta-val">{formatDate(item.modifiedMs, lang)}</span>
         </div>
 
         <div className="meta-row">
-          <span className="meta-key">Путь</span>
+          <span className="meta-key">{t.pathLabel}</span>
           <span
             className="meta-val"
-            style={{ fontSize: 11, color: "#94a3b8" }}
+            style={{ fontSize: 11, color: "var(--text-muted)" }}
           >
             {item.path}
           </span>

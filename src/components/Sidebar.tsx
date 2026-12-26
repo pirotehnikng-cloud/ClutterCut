@@ -2,10 +2,12 @@ import {
   Clock,
   Copy,
   FileText,
+  FileWarning,
   Film,
   FolderPlus,
   FolderX,
   HardDrive,
+  History,
   Image as ImageIcon,
   Info,
   Layers,
@@ -18,10 +20,13 @@ import {
   Trash2,
 } from "lucide-react";
 import logoUrl from "../assets/logo.png";
-import type { CategoryKey, FolderOption, ScanStats } from "../types";
-import { CATEGORY_META, formatBytes } from "../utils/format";
+import { UI_TEXT, type Lang } from "../i18n";
+import type { CategoryKey, FolderOption, ScanProgress, ScanStats } from "../types";
+import { formatBytes, getCategoryMeta } from "../utils/format";
 
 interface SidebarProps {
+  lang: Lang;
+  onToggleLang: () => void;
   folders: FolderOption[];
   selectedFolders: Set<string>;
   onToggleFolder: (path: string) => void;
@@ -31,6 +36,7 @@ interface SidebarProps {
   onToggleSubfolders: (val: boolean) => void;
   onScan: () => void;
   isScanning: boolean;
+  scanProgress: ScanProgress | null;
   isOcrRunning: boolean;
   activeCategory: CategoryKey;
   onSelectCategory: (cat: CategoryKey) => void;
@@ -47,7 +53,9 @@ interface SidebarProps {
   appVersion: string;
   hasUpdate: boolean;
   rulesCount: number;
+  logCount: number;
   onOpenEmptyFolders: () => void;
+  onOpenLog: () => void;
   onOpenSettings: () => void;
   onOpenAbout: () => void;
 }
@@ -58,6 +66,7 @@ const CATEGORY_ORDER: CategoryKey[] = [
   "short_videos",
   "memes_web",
   "installers",
+  "broken_temp",
   "duplicates",
   "documents",
   "old",
@@ -77,6 +86,8 @@ function CategoryIcon({ cat }: { cat: CategoryKey }) {
       return <Sparkles size={15} className="text-amber-400" />;
     case "installers":
       return <Package size={15} className="text-pink-400" />;
+    case "broken_temp":
+      return <FileWarning size={15} className="text-red-400" />;
     case "duplicates":
       return <Copy size={15} className="text-rose-400" />;
     case "documents":
@@ -91,6 +102,8 @@ function CategoryIcon({ cat }: { cat: CategoryKey }) {
 }
 
 export function Sidebar({
+  lang,
+  onToggleLang,
   folders,
   selectedFolders,
   onToggleFolder,
@@ -100,6 +113,7 @@ export function Sidebar({
   onToggleSubfolders,
   onScan,
   isScanning,
+  scanProgress,
   isOcrRunning,
   activeCategory,
   onSelectCategory,
@@ -116,10 +130,14 @@ export function Sidebar({
   appVersion,
   hasUpdate,
   rulesCount,
+  logCount,
   onOpenEmptyFolders,
+  onOpenLog,
   onOpenSettings,
   onOpenAbout,
 }: SidebarProps) {
+  const t = UI_TEXT[lang];
+
   const getCatStats = (cat: CategoryKey): [number, number] => {
     if (!stats) return [0, 0];
     switch (cat) {
@@ -133,6 +151,8 @@ export function Sidebar({
         return [stats.memesWebCount, stats.memesWebBytes];
       case "installers":
         return [stats.installersCount, stats.installersBytes];
+      case "broken_temp":
+        return [stats.brokenTempCount, stats.brokenTempBytes];
       case "duplicates":
         return [stats.duplicatesCount, stats.duplicatesBytes];
       case "documents":
@@ -146,26 +166,49 @@ export function Sidebar({
     }
   };
 
+  const progressText = (() => {
+    if (!isScanning) return t.scanBtn;
+    if (!scanProgress) return t.scanningBtn;
+    if (scanProgress.phase === "walk") {
+      return `${t.scanPhaseWalk} ${scanProgress.processed || ""}`.trim();
+    }
+    if (scanProgress.phase === "metadata" && scanProgress.total > 0) {
+      return `${t.scanPhaseMeta} (${scanProgress.processed}/${scanProgress.total})`;
+    }
+    if (scanProgress.phase === "duplicates") {
+      return t.scanPhaseDup;
+    }
+    return t.scanningBtn;
+  })();
+
   return (
     <aside className="panel">
-      <div className="brand-header">
-        <img src={logoUrl} alt="ClutterCut" className="brand-logo" />
-        <div>
-          <div className="brand-title">
-            <span>ClutterCut</span>
+      <div className="brand-header" style={{ justifyContent: "space-between" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+          <img src={logoUrl} alt="ClutterCut" className="brand-logo" />
+          <div style={{ minWidth: 0 }}>
+            <div className="brand-title">ClutterCut</div>
+            <div className="brand-subtitle">{t.subtitle}</div>
           </div>
-          <div className="brand-subtitle">Умная чистка медиа и загрузок</div>
         </div>
+        <button
+          type="button"
+          className="lang-pill"
+          onClick={onToggleLang}
+          title="RU / EN"
+        >
+          {lang.toUpperCase()}
+        </button>
       </div>
 
       <div className="sidebar-scroll">
         <div>
           <div className="section-label">
-            <span>Папки для проверки</span>
+            <span>{t.foldersTitle}</span>
             <button
               className="icon-btn-sm"
               onClick={onAddFolder}
-              title="Добавить свою папку"
+              title={t.addFolderTitle}
             >
               <FolderPlus size={15} />
             </button>
@@ -195,7 +238,7 @@ export function Sidebar({
                         e.preventDefault();
                         onRemoveCustomFolder(folder.path);
                       }}
-                      title="Убрать из списка"
+                      title={t.removeFromList}
                     >
                       ×
                     </button>
@@ -206,7 +249,7 @@ export function Sidebar({
           </div>
 
           <label className="toggle-row">
-            <span>Сканировать подпапки</span>
+            <span>{t.includeSubfolders}</span>
             <input
               type="checkbox"
               checked={includeSubfolders}
@@ -221,16 +264,13 @@ export function Sidebar({
             disabled={isScanning || selectedFolders.size === 0}
           >
             {isScanning ? (
-              <>
-                <RefreshCw size={15} className="spin" />
-                Сканирую...
-              </>
+              <RefreshCw size={15} className="spin" />
             ) : (
-              <>
-                <Scissors size={15} />
-                Сканировать папки
-              </>
+              <Scissors size={15} />
             )}
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {progressText}
+            </span>
           </button>
 
           <button
@@ -239,27 +279,30 @@ export function Sidebar({
             style={{ width: "100%", marginTop: 6, padding: "6px 10px", fontSize: 12 }}
             onClick={onOpenEmptyFolders}
             disabled={selectedFolders.size === 0}
-            title="Найти и удалить пустые подпапки в выбранных каталогах"
           >
             <FolderX size={14} color="#fbbf24" />
-            Найти пустые папки
+            {t.emptyFoldersBtn}
           </button>
         </div>
 
         <div>
           <div className="section-label">
-            <span>Категории</span>
+            <span>{t.categoriesTitle}</span>
             {isOcrRunning ? (
               <span style={{ color: "#38bdf8" }}>OCR...</span>
             ) : (
-              stats && <span>{stats.scanDurationMs} мс</span>
+              stats && (
+                <span>
+                  {stats.scanDurationMs} {t.msUnit}
+                </span>
+              )
             )}
           </div>
 
           <div className="category-list">
             {CATEGORY_ORDER.map((cat) => {
               const [count, bytes] = getCatStats(cat);
-              const meta = CATEGORY_META[cat];
+              const meta = getCategoryMeta(cat, lang);
               return (
                 <button
                   key={cat}
@@ -273,7 +316,7 @@ export function Sidebar({
                   </span>
                   <span className="cat-meta">
                     <span className="cat-count">{count}</span>
-                    <span className="cat-bytes">{formatBytes(bytes)}</span>
+                    <span className="cat-bytes">{formatBytes(bytes, lang)}</span>
                   </span>
                 </button>
               );
@@ -285,30 +328,28 @@ export function Sidebar({
       <div className="sidebar-footer">
         <div className="stat-row">
           <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-            <Trash2 size={13} color="#ff6b6b" /> Отмечено:
+            <Trash2 size={13} color="#ff6b6b" /> {t.markedLabel}
           </span>
           <strong>
-            {checkedCount} шт. · {formatBytes(checkedBytes)}
+            {checkedCount} {t.pcsUnit} · {formatBytes(checkedBytes, lang)}
           </strong>
         </div>
         <div className="stat-row freed">
-          <span>Освобождено за сессию:</span>
-          <strong>{formatBytes(freedSessionBytes)}</strong>
+          <span>{t.freedLabel}</span>
+          <strong>{formatBytes(freedSessionBytes, lang)}</strong>
         </div>
 
-        <div className="footer-buttons">
+        <div className="footer-buttons-3">
           <button
             type="button"
             className="btn about-trigger"
             onClick={onOpenSettings}
-            title="Исключения и белый список"
+            title={t.settingsBtn}
           >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <SlidersHorizontal size={14} />
-              Настройки
-            </span>
+            <SlidersHorizontal size={13} />
+            <span>{t.settingsBtn}</span>
             {rulesCount > 0 && (
-              <span className="version-badge" style={{ fontSize: 10.5 }}>
+              <span className="version-badge" style={{ fontSize: 10 }}>
                 {rulesCount}
               </span>
             )}
@@ -317,16 +358,27 @@ export function Sidebar({
           <button
             type="button"
             className="btn about-trigger"
-            onClick={onOpenAbout}
+            onClick={onOpenLog}
+            title={t.logTitle}
           >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <Info size={14} />
-              О программе
-            </span>
-            <span className="about-trigger-right">
-              {hasUpdate && <span className="update-dot" title="Доступно обновление" />}
-              <span style={{ color: "#94a3b8", fontSize: 11 }}>v{appVersion}</span>
-            </span>
+            <History size={13} />
+            <span>{t.logBtn}</span>
+            {logCount > 0 && (
+              <span className="version-badge" style={{ fontSize: 10 }}>
+                {logCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="btn about-trigger"
+            onClick={onOpenAbout}
+            title={`v${appVersion}`}
+          >
+            <Info size={13} />
+            <span>v{appVersion}</span>
+            {hasUpdate && <span className="update-dot" />}
           </button>
         </div>
       </div>

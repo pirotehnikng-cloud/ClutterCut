@@ -4,14 +4,13 @@ A fast, visual dual-pane desktop utility for decluttering and organizing your PC
 
 ## Features
 
-- **High-Speed Virtualized Grid & Disk Thumbnail Cache:** Smooth 60fps scrolling over 10,000+ items using `@tanstack/react-virtual` and a Rust disk JPEG thumbnail cache.
-- **Disk Usage Bar & Empty Folder Cleanup:** Visual storage breakdown across categories and safe detection/removal of empty subfolders into Recycle Bin.
-- **Image Zoom, Pan, Rotate & Crop:** Scroll-wheel zoom (`1x–6x`), drag-to-pan, 90° rotation, and visual area cropping right in the preview pane before sorting.
-- **Quick Target Buckets (`1`–`6` & Drag-and-Drop):** Pin up to 6 custom folders (pick existing folders or create new ones inside the app) and sort files with a single keystroke or drag-and-drop.
-- **Smart Rules & OCR Quick Suggestions:** One-click selection presets (*Old Screenshots > 30d*, *Old Installers > 14d*, *Old Files > 60d*), plus automatic *Windows.Media.Ocr* receipt/document detection with 1-click routing to your Docs folder.
-- **Inline & Batch Rename (`F2`) + Session Undo (`Ctrl+Z`):** Rename single files inline or batch-rename with `{orig}`, `{date}`, `{n}` templates, and revert accidental moves/renames anytime.
-- **Auto-Organize & Side-by-Side Duplicate Diff:** Organize into `YYYY-MM` or category folders, compare `SHA-256` / `dHash` duplicates side by side, or use **"Keep 1, select copies"**.
-- **In-App Self-Update:** Built-in GitHub Releases check with 1-click automatic update for Portable and Setup builds.
+- **Bilingual UI (English / Русский) & Themes (Dark / Light):** Instant language switch (`RU / EN`) and light/dark theme persistence.
+- **High-Speed Parallel Scanner & Scalable dHash:** Parallelized metadata extraction via `rayon` with live progress events, plus multi-index 16-bit bucket dHash clustering with no image count cap.
+- **Virtualized Grid (`S / M / L`) & Windows Shell Thumbnails:** Smooth 60fps scrolling via `@tanstack/react-virtual` and a managed disk thumbnail cache (including Windows Shell previews for `.mkv` / `.avi` / `.mp4` videos and fallback player prompt).
+- **Resizable Split Pane, Zoom, Rotate, Crop & EXIF Strip:** Drag the preview divider, zoom (`1x–6x`), rotate 90°, visually crop images, strip EXIF/GPS metadata, or compress to `≤1920px`.
+- **Broken & Temp Files + Empty Folders Cleanup:** Detects 0-byte files, incomplete downloads (`.crdownload`, `.part`, `.tmp`), and empty subfolders.
+- **Quick Target Buckets (`1`–`6` & Drag-and-Drop) + Batch Rename (`F2`) + Undo (`Ctrl+Z`):** Pin up to 6 folders, batch-rename with `{orig}`, `{date}`, `{n}`, auto-organize by month or category, and review all session actions in the Session Log.
+- **Document Protection (Windows OCR) & In-App Self-Update:** Flags receipts/contracts via `Windows.Media.Ocr` with 1-click Docs folder routing, plus 1-click GitHub Releases updates.
 
 ## Keyboard Shortcuts
 
@@ -30,7 +29,7 @@ A fast, visual dual-pane desktop utility for decluttering and organizing your PC
 
 ## Downloads & Releases
 
-Windows installers (`.exe` NSIS, `.msi`) and standalone **portable** builds (`-portable.exe` / `-portable.zip`) are built automatically via GitHub Actions and published under [Releases](https://github.com/pirotehnikng-cloud/ClutterCut/releases).
+Windows installers (`.exe` NSIS, `.msi`) and standalone **portable** builds (`-portable.exe` / `-portable.zip`) are built and tested automatically via GitHub Actions and published under [Releases](https://github.com/pirotehnikng-cloud/ClutterCut/releases).
 
 ## Local Development
 
