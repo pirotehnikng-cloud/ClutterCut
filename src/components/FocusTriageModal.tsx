@@ -1,5 +1,13 @@
 import { useEffect } from "react";
-import { CheckCircle2, FolderInput, Trash2, X } from "lucide-react";
+import {
+  CheckCircle2,
+  FolderInput,
+  Package,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  X,
+} from "lucide-react";
 import { toMediaUrl } from "../api/tauri";
 import type { MediaItem } from "../types";
 import { formatBytes, formatDuration } from "../utils/format";
@@ -11,6 +19,7 @@ interface FocusTriageModalProps {
   onTrashCurrent: (item: MediaItem) => void;
   onKeepCurrent: () => void;
   onMoveCurrent: (item: MediaItem) => void;
+  onWhitelistCurrent: (item: MediaItem) => void;
 }
 
 export function FocusTriageModal({
@@ -20,6 +29,7 @@ export function FocusTriageModal({
   onTrashCurrent,
   onKeepCurrent,
   onMoveCurrent,
+  onWhitelistCurrent,
 }: FocusTriageModalProps) {
   const item = items[currentIndex] ?? null;
 
@@ -37,11 +47,21 @@ export function FocusTriageModal({
       } else if (e.key.toLowerCase() === "m") {
         e.preventDefault();
         onMoveCurrent(item);
+      } else if (e.key.toLowerCase() === "w") {
+        e.preventDefault();
+        onWhitelistCurrent(item);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [item, onClose, onTrashCurrent, onKeepCurrent, onMoveCurrent]);
+  }, [
+    item,
+    onClose,
+    onTrashCurrent,
+    onKeepCurrent,
+    onMoveCurrent,
+    onWhitelistCurrent,
+  ]);
 
   if (!item) return null;
 
@@ -72,6 +92,12 @@ export function FocusTriageModal({
                 : ""}
             </div>
           </div>
+          {item.isDocumentLikely && (
+            <span className="doc-warning" style={{ padding: "4px 10px" }}>
+              <ShieldAlert size={13} />
+              {item.ocrHint ?? "Похоже на документ"}
+            </span>
+          )}
         </div>
 
         <button className="btn" onClick={onClose}>
@@ -83,8 +109,16 @@ export function FocusTriageModal({
       <div className="focus-stage">
         {item.mediaKind === "image" ? (
           <img src={url} alt={item.name} />
-        ) : (
+        ) : item.mediaKind === "video" ? (
           <video key={item.path} src={url} controls autoPlay loop />
+        ) : (
+          <div className="package-preview">
+            <Package size={72} color="#f472b6" />
+            <div style={{ fontWeight: 700, fontSize: 20 }}>
+              {item.name} ({formatBytes(item.sizeBytes)})
+            </div>
+            <div style={{ color: "#94a3b8", fontSize: 13 }}>{item.reason}</div>
+          </div>
         )}
       </div>
 
@@ -105,6 +139,15 @@ export function FocusTriageModal({
         >
           <FolderInput size={16} />
           Перенести (M)
+        </button>
+
+        <button
+          className="btn"
+          style={{ padding: "11px 18px", fontSize: 13.5 }}
+          onClick={() => onWhitelistCurrent(item)}
+        >
+          <ShieldCheck size={16} color="#34d399" />
+          В белый список (W)
         </button>
 
         <button

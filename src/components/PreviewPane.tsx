@@ -4,6 +4,9 @@ import {
   FolderInput,
   FolderOpen,
   Grid,
+  Package,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -17,6 +20,7 @@ interface PreviewPaneProps {
   onTrashSingleOrChecked: () => void;
   onKeepAndNext: () => void;
   onMoveToFolder: () => void;
+  onWhitelist: (item: MediaItem) => void;
   onReveal: (path: string) => void;
 }
 
@@ -26,6 +30,7 @@ export function PreviewPane({
   onTrashSingleOrChecked,
   onKeepAndNext,
   onMoveToFolder,
+  onWhitelist,
   onReveal,
 }: PreviewPaneProps) {
   const [checkerboard, setCheckerboard] = useState(false);
@@ -42,7 +47,8 @@ export function PreviewPane({
             Выберите файл слева
           </div>
           <div style={{ maxWidth: 280, lineHeight: 1.5 }}>
-            Здесь сразу откроется картинка в полном качестве или начнёт проигрываться короткое видео. Работают стрелки ← ↑ ↓ → и клавиша Del.
+            Здесь сразу откроется картинка в полном качестве или начнёт
+            проигрываться короткое видео. Работают стрелки ← ↑ ↓ → и клавиша Del.
           </div>
         </div>
       </aside>
@@ -87,7 +93,7 @@ export function PreviewPane({
       <div className={`preview-stage ${checkerboard ? "checkerboard" : ""}`}>
         {item.mediaKind === "image" ? (
           <img src={mediaUrl} alt={item.name} className="preview-media" />
-        ) : (
+        ) : item.mediaKind === "video" ? (
           <video
             key={item.path}
             src={mediaUrl}
@@ -97,6 +103,25 @@ export function PreviewPane({
             muted
             className="preview-media"
           />
+        ) : (
+          <div className="package-preview">
+            <Package size={56} color="#f472b6" />
+            <div style={{ fontWeight: 700, fontSize: 16 }}>
+              .{item.ext.toUpperCase()} · {formatBytes(item.sizeBytes)}
+            </div>
+            <div
+              style={{
+                maxWidth: 270,
+                fontSize: 12,
+                color: "#94a3b8",
+                textAlign: "center",
+                lineHeight: 1.45,
+              }}
+            >
+              {item.reason}. Если программа уже установлена или архив распакован,
+              файл обычно можно смело убрать в корзину.
+            </div>
+          </div>
         )}
       </div>
 
@@ -118,17 +143,41 @@ export function PreviewPane({
           Перенести в...
         </button>
 
-        <button className="btn" onClick={() => onReveal(item.path)}>
+        <button
+          className="btn"
+          onClick={() => onWhitelist(item)}
+          title="Добавить в белый список и больше не считать мусором"
+        >
+          <ShieldCheck size={15} color="#34d399" />
+          В белый список
+        </button>
+
+        <button
+          className="btn"
+          style={{ gridColumn: "1 / -1" }}
+          onClick={() => onReveal(item.path)}
+        >
           <FolderOpen size={15} />
-          В проводнике
+          Показать в Проводнике
         </button>
       </div>
 
       <div className="preview-meta">
+        {item.isDocumentLikely && (
+          <div className="doc-warning">
+            <ShieldAlert size={14} />
+            <span>{item.ocrHint ?? "Похоже на документ — проверьте перед удалением"}</span>
+          </div>
+        )}
+
         <div className="reason-tag">
           <Sparkles size={12} />
           {item.reason}
-          {item.isDuplicate ? " · Есть дубликат" : ""}
+          {item.isDuplicate
+            ? " · Точный дубликат"
+            : item.isSimilar
+            ? " · Визуально похоже"
+            : ""}
         </div>
 
         <div className="meta-row">
@@ -161,7 +210,10 @@ export function PreviewPane({
 
         <div className="meta-row">
           <span className="meta-key">Путь</span>
-          <span className="meta-val" style={{ fontSize: 11, color: "#94a3b8" }}>
+          <span
+            className="meta-val"
+            style={{ fontSize: 11, color: "#94a3b8" }}
+          >
             {item.path}
           </span>
         </div>

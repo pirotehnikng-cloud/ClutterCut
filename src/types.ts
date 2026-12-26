@@ -3,7 +3,9 @@ export type CategoryKey =
   | "screenshots"
   | "short_videos"
   | "memes_web"
+  | "installers"
   | "duplicates"
+  | "documents"
   | "old"
   | "large"
   | "other_media";
@@ -24,8 +26,13 @@ export interface MediaItem {
   path: string;
   folderName: string;
   ext: string;
-  mediaKind: "image" | "video";
-  category: "screenshots" | "short_videos" | "memes_web" | "other_media";
+  mediaKind: "image" | "video" | "package";
+  category:
+    | "screenshots"
+    | "short_videos"
+    | "memes_web"
+    | "installers"
+    | "other_media";
   reason: string;
   sizeBytes: number;
   modifiedMs: number;
@@ -33,9 +40,12 @@ export interface MediaItem {
   height: number | null;
   durationSecs: number | null;
   isDuplicate: boolean;
+  isSimilar: boolean;
   duplicateGroup: string | null;
   isOld: boolean;
   isLarge: boolean;
+  isDocumentLikely?: boolean;
+  ocrHint?: string;
 }
 
 export interface ScanStats {
@@ -47,6 +57,8 @@ export interface ScanStats {
   shortVideosBytes: number;
   memesWebCount: number;
   memesWebBytes: number;
+  installersCount: number;
+  installersBytes: number;
   otherMediaCount: number;
   otherMediaBytes: number;
   duplicatesCount: number;
@@ -58,6 +70,23 @@ export interface ScanResult {
   items: MediaItem[];
   stats: ScanStats;
   scannedFolders: string[];
+}
+
+export interface OcrMatch {
+  path: string;
+  isDocumentLikely: boolean;
+  hint: string;
+}
+
+export interface AppSettings {
+  selectedFolders: string[];
+  customFolders: string[];
+  excludedFolders: string[];
+  whitelistedPaths: string[];
+  includeSubfolders: boolean;
+  includePackages: boolean;
+  enableOcr: boolean;
+  sortKey: SortKey;
 }
 
 export interface FailedAction {

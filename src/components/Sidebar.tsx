@@ -1,6 +1,7 @@
 import {
   Clock,
   Copy,
+  FileText,
   Film,
   FolderPlus,
   HardDrive,
@@ -8,8 +9,10 @@ import {
   Info,
   Layers,
   Monitor,
+  Package,
   RefreshCw,
   Scissors,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -27,9 +30,12 @@ interface SidebarProps {
   onToggleSubfolders: (val: boolean) => void;
   onScan: () => void;
   isScanning: boolean;
+  isOcrRunning: boolean;
   activeCategory: CategoryKey;
   onSelectCategory: (cat: CategoryKey) => void;
   stats: ScanStats | null;
+  documentsCount: number;
+  documentsBytes: number;
   oldCount: number;
   oldBytes: number;
   largeCount: number;
@@ -39,6 +45,8 @@ interface SidebarProps {
   freedSessionBytes: number;
   appVersion: string;
   hasUpdate: boolean;
+  rulesCount: number;
+  onOpenSettings: () => void;
   onOpenAbout: () => void;
 }
 
@@ -47,7 +55,9 @@ const CATEGORY_ORDER: CategoryKey[] = [
   "screenshots",
   "short_videos",
   "memes_web",
+  "installers",
   "duplicates",
+  "documents",
   "old",
   "large",
   "other_media",
@@ -63,8 +73,12 @@ function CategoryIcon({ cat }: { cat: CategoryKey }) {
       return <Film size={15} className="text-violet-400" />;
     case "memes_web":
       return <Sparkles size={15} className="text-amber-400" />;
+    case "installers":
+      return <Package size={15} className="text-pink-400" />;
     case "duplicates":
       return <Copy size={15} className="text-rose-400" />;
+    case "documents":
+      return <FileText size={15} className="text-teal-400" />;
     case "old":
       return <Clock size={15} className="text-orange-400" />;
     case "large":
@@ -84,9 +98,12 @@ export function Sidebar({
   onToggleSubfolders,
   onScan,
   isScanning,
+  isOcrRunning,
   activeCategory,
   onSelectCategory,
   stats,
+  documentsCount,
+  documentsBytes,
   oldCount,
   oldBytes,
   largeCount,
@@ -96,6 +113,8 @@ export function Sidebar({
   freedSessionBytes,
   appVersion,
   hasUpdate,
+  rulesCount,
+  onOpenSettings,
   onOpenAbout,
 }: SidebarProps) {
   const getCatStats = (cat: CategoryKey): [number, number] => {
@@ -109,8 +128,12 @@ export function Sidebar({
         return [stats.shortVideosCount, stats.shortVideosBytes];
       case "memes_web":
         return [stats.memesWebCount, stats.memesWebBytes];
+      case "installers":
+        return [stats.installersCount, stats.installersBytes];
       case "duplicates":
         return [stats.duplicatesCount, stats.duplicatesBytes];
+      case "documents":
+        return [documentsCount, documentsBytes];
       case "old":
         return [oldCount, oldBytes];
       case "large":
@@ -211,7 +234,11 @@ export function Sidebar({
         <div>
           <div className="section-label">
             <span>Категории</span>
-            {stats && <span>{stats.scanDurationMs} мс</span>}
+            {isOcrRunning ? (
+              <span style={{ color: "#38bdf8" }}>OCR...</span>
+            ) : (
+              stats && <span>{stats.scanDurationMs} мс</span>
+            )}
           </div>
 
           <div className="category-list">
@@ -253,20 +280,40 @@ export function Sidebar({
           <span>Освобождено за сессию:</span>
           <strong>{formatBytes(freedSessionBytes)}</strong>
         </div>
-        <button
-          type="button"
-          className="btn about-trigger"
-          onClick={onOpenAbout}
-        >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <Info size={14} />
-            О программе
-          </span>
-          <span className="about-trigger-right">
-            {hasUpdate && <span className="update-dot" title="Доступно обновление" />}
-            <span style={{ color: "#94a3b8", fontSize: 11 }}>v{appVersion}</span>
-          </span>
-        </button>
+
+        <div className="footer-buttons">
+          <button
+            type="button"
+            className="btn about-trigger"
+            onClick={onOpenSettings}
+            title="Исключения и белый список"
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <SlidersHorizontal size={14} />
+              Настройки
+            </span>
+            {rulesCount > 0 && (
+              <span className="version-badge" style={{ fontSize: 10.5 }}>
+                {rulesCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="btn about-trigger"
+            onClick={onOpenAbout}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <Info size={14} />
+              О программе
+            </span>
+            <span className="about-trigger-right">
+              {hasUpdate && <span className="update-dot" title="Доступно обновление" />}
+              <span style={{ color: "#94a3b8", fontSize: 11 }}>v{appVersion}</span>
+            </span>
+          </button>
+        </div>
       </div>
     </aside>
   );

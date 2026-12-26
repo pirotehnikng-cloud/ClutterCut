@@ -1,3 +1,5 @@
+use image::imageops::FilterType;
+use rayon::prelude::*;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -25,8 +27,8 @@ pub struct MediaItem {
     pub path: String,
     pub folder_name: String,
     pub ext: String,
-    pub media_kind: String, // "image" | "video"
-    pub category: String,   // "screenshots" | "short_videos" | "memes_web" | "other_media"
+    pub media_kind: String, // "image" | "video" | "package"
+    pub category: String,   // "screenshots" | "short_videos" | "memes_web" | "installers" | "other_media"
     pub reason: String,
     pub size_bytes: u64,
     pub modified_ms: u64,
@@ -34,6 +36,7 @@ pub struct MediaItem {
     pub height: Option<u32>,
     pub duration_secs: Option<f64>,
     pub is_duplicate: bool,
+    pub is_similar: bool,
     pub duplicate_group: Option<String>,
     pub is_old: bool,
     pub is_large: bool,
@@ -50,6 +53,8 @@ pub struct ScanStats {
     pub short_videos_bytes: u64,
     pub memes_web_count: usize,
     pub memes_web_bytes: u64,
+    pub installers_count: usize,
+    pub installers_bytes: u64,
     pub other_media_count: usize,
     pub other_media_bytes: u64,
     pub duplicates_count: usize,
@@ -143,10 +148,18 @@ pub fn get_default_folders() -> Vec<FolderOption> {
     folders
 }
 
-fn is_ignored_dir(entry: &DirEntry) -> bool {
+fn is_ignored_dir(entry: &DirEntry, excluded_lower: &[String]) -> bool {
     if !entry.file_type().is_dir() {
         return false;
     }
+    let path_lower = entry.path().to_string_lossy().to_lowercase();
+    if excluded_lower
+        .iter()
+        .any(|ex| path_lower == *ex || path_lower.starts_with(&format!("{ex}\\")) || path_lower.starts_with(&format!("{ex}/")))
+    {
+        return true;
+    }
+
     let name = entry.file_name().to_string_lossy().to_lowercase();
     matches!(
         name.as_str(),
@@ -172,6 +185,13 @@ fn is_video_ext(ext: &str) -> bool {
     matches!(ext, "mp4" | "webm" | "mov" | "m4v" | "mkv" | "avi")
 }
 
+fn is_package_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "exe" | "msi" | "msix" | "zip" | "rar" | "7z" | "tar" | "gz" | "iso" | "cab"
+    )
+}
+
 fn is_screen_resolution(w: u32, h: u32) -> bool {
     let common = [
         (1920, 1080),
@@ -190,7 +210,6 @@ fn is_screen_resolution(w: u32, h: u32) -> bool {
     if common.iter().any(|&(cw, ch)| (cw == w && ch == h) || (cw == h && ch == w)) {
         return true;
     }
-    // Tall mobile screen capture (aspect ratio ~9:16 to 9:21)
     if h >= 1000 && w >= 450 && h as f64 / (w as f64) >= 1.72 {
         return true;
     }
@@ -318,6 +337,22 @@ fn sha256_file(path: &Path) -> Option<String> {
     Some(hex)
 }
 
+fn compute_dhash(path: &Path) -> Option<u64> {
+    let img = image::open(path).ok()?;
+    let small = img.resize_exact(9, 8, FilterType::Triangle).to_luma8();
+    let mut hash: u64 = 0;
+    for y in 0..8 {
+        for x in 0..8 {
+            let left = small.get_pixel(x, y)[0];
+            let right = small.get_pixel(x + 1, y)[0];
+            if left > right {
+                hash |= 1u64 << (y * 8 + x);
+            }
+        }
+    }
+    Some(hash)
+}
+
 fn classify_item(
     path_lower: &str,
     name_lower: &str,
@@ -328,6 +363,13 @@ fn classify_item(
     dims: Option<(u32, u32)>,
     duration_secs: Option<f64>,
 ) -> (&'static str, String) {
+    if media_kind == "package" {
+        if matches!(ext, "exe" | "msi" | "msix") {
+            return ("installers", format!("Установщик программы (.{ext})"));
+        }
+        return ("installers", format!("Архив или образ (.{ext})"));
+    }
+
     if media_kind == "video" {
         if let Some(dur) = duration_secs {
             if dur <= 65.0 {
@@ -350,7 +392,6 @@ fn classify_item(
         return ("other_media", "Крупное видео".to_string());
     }
 
-    // Images
     let screenshot_keywords = [
         "screenshot",
         "screen shot",
@@ -382,7 +423,6 @@ fn classify_item(
         }
     }
 
-    // Memes / Web / Messenger clutter
     if ext == "gif" {
         if size_bytes > 700 * 1024 {
             return ("short_videos", "Анимация GIF".to_string());
@@ -411,13 +451,57 @@ fn classify_item(
     ("other_media", "Обычное фото / изображение".to_string())
 }
 
-pub fn scan_folders(paths: Vec<String>, include_subfolders: bool) -> ScanResult {
+struct Dsu {
+    parent: Vec<usize>,
+}
+
+impl Dsu {
+    fn new(n: usize) -> Self {
+        Self {
+            parent: (0..n).collect(),
+        }
+    }
+    fn find(&mut self, mut x: usize) -> usize {
+        while self.parent[x] != x {
+            self.parent[x] = self.parent[self.parent[x]];
+            x = self.parent[x];
+        }
+        x
+    }
+    fn union(&mut self, a: usize, b: usize) {
+        let ra = self.find(a);
+        let rb = self.find(b);
+        if ra != rb {
+            self.parent[rb] = ra;
+        }
+    }
+}
+
+pub fn scan_folders(
+    paths: Vec<String>,
+    include_subfolders: bool,
+    include_packages: bool,
+    excluded_folders: Vec<String>,
+    whitelisted_paths: Vec<String>,
+) -> ScanResult {
     let started = SystemTime::now();
     let now_ms = started
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     let ninety_days_ms: u64 = 90 * 24 * 60 * 60 * 1000;
+
+    let excluded_lower: Vec<String> = excluded_folders
+        .into_iter()
+        .map(|s| s.trim().trim_end_matches(['\\', '/']).to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let whitelist_set: HashSet<String> = whitelisted_paths
+        .into_iter()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
 
     let mut seen_paths = HashSet::new();
     let mut scanned_folders = Vec::new();
@@ -432,6 +516,10 @@ pub fn scan_folders(paths: Vec<String>, include_subfolders: bool) -> ScanResult 
         if !folder_path.exists() || !folder_path.is_dir() {
             continue;
         }
+        let folder_lower = trimmed.trim_end_matches(['\\', '/']).to_lowercase();
+        if excluded_lower.iter().any(|ex| folder_lower == *ex) {
+            continue;
+        }
         scanned_folders.push(trimmed.to_string());
 
         let mut walker = WalkDir::new(&folder_path).follow_links(false);
@@ -439,7 +527,9 @@ pub fn scan_folders(paths: Vec<String>, include_subfolders: bool) -> ScanResult 
             walker = walker.max_depth(1);
         }
 
-        let iter = walker.into_iter().filter_entry(|e| !is_ignored_dir(e));
+        let iter = walker
+            .into_iter()
+            .filter_entry(|e| !is_ignored_dir(e, &excluded_lower));
 
         for entry in iter.flatten() {
             if !entry.file_type().is_file() {
@@ -447,7 +537,8 @@ pub fn scan_folders(paths: Vec<String>, include_subfolders: bool) -> ScanResult 
             }
             let path = entry.path();
             let path_str = path.to_string_lossy().to_string();
-            if !seen_paths.insert(path_str.to_lowercase()) {
+            let path_key = path_str.to_lowercase();
+            if whitelist_set.contains(&path_key) || !seen_paths.insert(path_key.clone()) {
                 continue;
             }
 
@@ -461,6 +552,8 @@ pub fn scan_folders(paths: Vec<String>, include_subfolders: bool) -> ScanResult 
                 "image"
             } else if is_video_ext(&ext) {
                 "video"
+            } else if include_packages && is_package_ext(&ext) {
+                "package"
             } else {
                 continue;
             };
@@ -487,11 +580,12 @@ pub fn scan_folders(paths: Vec<String>, include_subfolders: bool) -> ScanResult 
                 None
             };
 
-            let duration_secs = if media_kind == "video" && matches!(ext.as_str(), "mp4" | "mov" | "m4v") {
-                read_mp4_duration_secs(path)
-            } else {
-                None
-            };
+            let duration_secs =
+                if media_kind == "video" && matches!(ext.as_str(), "mp4" | "mov" | "m4v") {
+                    read_mp4_duration_secs(path)
+                } else {
+                    None
+                };
 
             let name = path
                 .file_name()
@@ -504,7 +598,6 @@ pub fn scan_folders(paths: Vec<String>, include_subfolders: bool) -> ScanResult 
                 .unwrap_or("")
                 .to_lowercase();
             let name_lower = name.to_lowercase();
-            let path_lower = path_str.to_lowercase();
 
             let folder_name = path
                 .parent()
@@ -514,7 +607,7 @@ pub fn scan_folders(paths: Vec<String>, include_subfolders: bool) -> ScanResult 
                 .to_string();
 
             let (category, reason) = classify_item(
-                &path_lower,
+                &path_key,
                 &name_lower,
                 &stem_lower,
                 &ext,
@@ -542,6 +635,7 @@ pub fn scan_folders(paths: Vec<String>, include_subfolders: bool) -> ScanResult 
                 height: dims.map(|d| d.1),
                 duration_secs,
                 is_duplicate: false,
+                is_similar: false,
                 duplicate_group: None,
                 is_old,
                 is_large,
@@ -549,34 +643,102 @@ pub fn scan_folders(paths: Vec<String>, include_subfolders: bool) -> ScanResult 
         }
     }
 
-    // Fast duplicate detection: only hash files that share an identical byte size
+    // 1. Exact duplicate detection (SHA-256 for matching byte-size buckets)
     let mut size_buckets: HashMap<u64, Vec<usize>> = HashMap::new();
     for (idx, item) in items.iter().enumerate() {
         size_buckets.entry(item.size_bytes).or_default().push(idx);
     }
 
+    let candidate_indices: Vec<usize> = size_buckets
+        .values()
+        .filter(|indices| indices.len() >= 2)
+        .flatten()
+        .copied()
+        .collect();
+
+    let hashed_pairs: Vec<(usize, Option<String>)> = candidate_indices
+        .par_iter()
+        .map(|&idx| (idx, sha256_file(Path::new(&items[idx].path))))
+        .collect();
+
     let mut hash_groups: HashMap<String, Vec<usize>> = HashMap::new();
-    for indices in size_buckets.values() {
-        if indices.len() < 2 {
-            continue;
-        }
-        for &idx in indices {
-            if let Some(hash) = sha256_file(Path::new(&items[idx].path)) {
-                hash_groups.entry(hash).or_default().push(idx);
-            }
+    for (idx, hash_opt) in hashed_pairs {
+        if let Some(hash) = hash_opt {
+            hash_groups.entry(hash).or_default().push(idx);
         }
     }
 
     for (hash, indices) in hash_groups {
         if indices.len() >= 2 {
+            let group_key = format!("exact:{hash}");
             for idx in indices {
                 items[idx].is_duplicate = true;
-                items[idx].duplicate_group = Some(hash.clone());
+                items[idx].duplicate_group = Some(group_key.clone());
             }
         }
     }
 
-    // Sort newest first
+    // 2. Perceptual visual similarity detection (dHash) for images <= 15 MB
+    let dhash_targets: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            item.media_kind == "image"
+                && item.size_bytes <= 15 * 1024 * 1024
+                && matches!(item.ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp")
+        })
+        .take(1800)
+        .map(|(idx, _)| idx)
+        .collect();
+
+    let dhashes: Vec<(usize, u64)> = dhash_targets
+        .par_iter()
+        .filter_map(|&idx| compute_dhash(Path::new(&items[idx].path)).map(|h| (idx, h)))
+        .collect();
+
+    if dhashes.len() >= 2 {
+        let mut dsu = Dsu::new(dhashes.len());
+        for i in 0..dhashes.len() {
+            let hi = dhashes[i].1;
+            for j in (i + 1)..dhashes.len() {
+                if (hi ^ dhashes[j].1).count_ones() <= 5 {
+                    dsu.union(i, j);
+                }
+            }
+        }
+
+        let mut sim_clusters: HashMap<usize, Vec<usize>> = HashMap::new();
+        for i in 0..dhashes.len() {
+            let root = dsu.find(i);
+            sim_clusters.entry(root).or_default().push(dhashes[i].0);
+        }
+
+        for (root, item_indices) in sim_clusters {
+            if item_indices.len() >= 2 {
+                let all_same_exact = {
+                    let first = &items[item_indices[0]].duplicate_group;
+                    first.is_some()
+                        && item_indices
+                            .iter()
+                            .all(|&idx| &items[idx].duplicate_group == first)
+                };
+                if all_same_exact {
+                    continue;
+                }
+                let sim_key = format!("sim:{:016x}", dhashes[root].1);
+                for idx in item_indices {
+                    if !items[idx].is_duplicate {
+                        items[idx].is_similar = true;
+                        if items[idx].duplicate_group.is_none() {
+                            items[idx].duplicate_group = Some(sim_key.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Sort newest first by default
     items.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
 
     let mut stats = ScanStats {
@@ -588,6 +750,8 @@ pub fn scan_folders(paths: Vec<String>, include_subfolders: bool) -> ScanResult 
         short_videos_bytes: 0,
         memes_web_count: 0,
         memes_web_bytes: 0,
+        installers_count: 0,
+        installers_bytes: 0,
         other_media_count: 0,
         other_media_bytes: 0,
         duplicates_count: 0,
@@ -610,12 +774,16 @@ pub fn scan_folders(paths: Vec<String>, include_subfolders: bool) -> ScanResult 
                 stats.memes_web_count += 1;
                 stats.memes_web_bytes += item.size_bytes;
             }
+            "installers" => {
+                stats.installers_count += 1;
+                stats.installers_bytes += item.size_bytes;
+            }
             _ => {
                 stats.other_media_count += 1;
                 stats.other_media_bytes += item.size_bytes;
             }
         }
-        if item.is_duplicate {
+        if item.is_duplicate || item.is_similar {
             stats.duplicates_count += 1;
             stats.duplicates_bytes += item.size_bytes;
         }

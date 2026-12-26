@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   checkForUpdates,
+  detectDocumentsOcr,
   getAppVersion,
   getDefaultFolders,
-  organizeFiles,
+  loadAppSettings,
   openInExplorer,
+  organizeFiles,
   pickFolder,
   pickTargetFolder,
+  saveAppSettings,
   scanMediaFolders,
   sendToTrash,
 } from "./api/tauri";
@@ -14,8 +17,10 @@ import { AboutModal, type UpdateStatus } from "./components/AboutModal";
 import { FocusTriageModal } from "./components/FocusTriageModal";
 import { MediaGrid } from "./components/MediaGrid";
 import { PreviewPane } from "./components/PreviewPane";
+import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import type {
+  AppSettings,
   CategoryKey,
   FolderOption,
   MediaItem,
@@ -36,6 +41,8 @@ function computeStats(items: MediaItem[], durationMs: number): ScanStats {
     shortVideosBytes: 0,
     memesWebCount: 0,
     memesWebBytes: 0,
+    installersCount: 0,
+    installersBytes: 0,
     otherMediaCount: 0,
     otherMediaBytes: 0,
     duplicatesCount: 0,
@@ -54,11 +61,14 @@ function computeStats(items: MediaItem[], durationMs: number): ScanStats {
     } else if (item.category === "memes_web") {
       stats.memesWebCount += 1;
       stats.memesWebBytes += item.sizeBytes;
+    } else if (item.category === "installers") {
+      stats.installersCount += 1;
+      stats.installersBytes += item.sizeBytes;
     } else {
       stats.otherMediaCount += 1;
       stats.otherMediaBytes += item.sizeBytes;
     }
-    if (item.isDuplicate) {
+    if (item.isDuplicate || item.isSimilar) {
       stats.duplicatesCount += 1;
       stats.duplicatesBytes += item.sizeBytes;
     }
@@ -66,25 +76,41 @@ function computeStats(items: MediaItem[], durationMs: number): ScanStats {
   return stats;
 }
 
+const INITIAL_SETTINGS: AppSettings = {
+  selectedFolders: [],
+  customFolders: [],
+  excludedFolders: [],
+  whitelistedPaths: [],
+  includeSubfolders: true,
+  includePackages: true,
+  enableOcr: true,
+  sortKey: "newest",
+};
+
 export function App() {
   const [folders, setFolders] = useState<FolderOption[]>([]);
-  const [selectedFolders, setSelectedFolders] = useState<Set<string>>(new Set());
-  const [includeSubfolders, setIncludeSubfolders] = useState(true);
+  const [settings, setSettings] = useState<AppSettings>(INITIAL_SETTINGS);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+
   const [isScanning, setIsScanning] = useState(false);
+  const [isOcrRunning, setIsOcrRunning] = useState(false);
+  const scanGenRef = useRef(0);
 
   const [allItems, setAllItems] = useState<MediaItem[]>([]);
   const [scanDurationMs, setScanDurationMs] = useState(0);
   const [activeCategory, setActiveCategory] = useState<CategoryKey>("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [sortKey, setSortKey] = useState<SortKey>("newest");
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
 
   const [activeId, setActiveId] = useState<string | null>(null);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [freedSessionBytes, setFreedSessionBytes] = useState(0);
+
   const [focusOpen, setFocusOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
-  const [appVersion, setAppVersion] = useState("0.1.0");
+
+  const [appVersion, setAppVersion] = useState("0.2.0");
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -96,25 +122,97 @@ export function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3200);
+    const t = setTimeout(() => setToast(null), 3400);
     return () => clearTimeout(t);
   }, [toast]);
 
-  const runScan = useCallback(
-    async (paths: string[], recursive: boolean) => {
-      if (paths.length === 0) return;
+  const selectedFoldersSet = useMemo(
+    () => new Set(settings.selectedFolders),
+    [settings.selectedFolders]
+  );
+
+  // Persist settings whenever updated after initial load
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    void saveAppSettings(settings);
+  }, [settings, settingsLoaded]);
+
+  const runScanWithSettings = useCallback(
+    async (cfg: AppSettings) => {
+      if (cfg.selectedFolders.length === 0) return;
+      const myGen = ++scanGenRef.current;
       setIsScanning(true);
+      setIsOcrRunning(false);
       try {
-        const res = await scanMediaFolders(paths, recursive);
+        const res = await scanMediaFolders(
+          cfg.selectedFolders,
+          cfg.includeSubfolders,
+          cfg.includePackages,
+          cfg.excludedFolders,
+          cfg.whitelistedPaths
+        );
+        if (scanGenRef.current !== myGen) return;
+
         setAllItems(res.items);
         setScanDurationMs(res.stats.scanDurationMs);
         setCheckedIds(new Set());
         setActiveId(res.items[0]?.id ?? null);
-        showToast(`Найдено ${res.items.length} медиафайлов (${formatBytes(res.stats.totalBytes)})`);
+        showToast(
+          `Найдено ${res.items.length} файл. (${formatBytes(res.stats.totalBytes)})`
+        );
+
+        // Background OCR scan for potential documents/receipts
+        if (cfg.enableOcr) {
+          const ocrCandidates = res.items
+            .filter(
+              (item) =>
+                item.mediaKind === "image" &&
+                ["png", "jpg", "jpeg", "webp", "bmp"].includes(item.ext) &&
+                item.sizeBytes >= 20 * 1024 &&
+                item.sizeBytes <= 12 * 1024 * 1024 &&
+                (item.width === null || item.width >= 300) &&
+                (item.height === null || item.height >= 300)
+            )
+            .map((i) => i.path);
+
+          if (ocrCandidates.length > 0) {
+            setIsOcrRunning(true);
+            detectDocumentsOcr(ocrCandidates)
+              .then((matches) => {
+                if (scanGenRef.current !== myGen) return;
+                if (matches.length === 0) return;
+                const byPath = new Map(matches.map((m) => [m.path, m]));
+                setAllItems((prev) =>
+                  prev.map((item) => {
+                    const hit = byPath.get(item.path);
+                    return hit
+                      ? {
+                          ...item,
+                          isDocumentLikely: hit.isDocumentLikely,
+                          ocrHint: hit.hint,
+                        }
+                      : item;
+                  })
+                );
+              })
+              .catch(() => {
+                // ignore non-critical OCR errors
+              })
+              .finally(() => {
+                if (scanGenRef.current === myGen) {
+                  setIsOcrRunning(false);
+                }
+              });
+          }
+        }
       } catch (err) {
-        showToast(`Ошибка сканирования: ${String(err)}`);
+        if (scanGenRef.current === myGen) {
+          showToast(`Ошибка сканирования: ${String(err)}`);
+        }
       } finally {
-        setIsScanning(false);
+        if (scanGenRef.current === myGen) {
+          setIsScanning(false);
+        }
       }
     },
     [showToast]
@@ -140,35 +238,93 @@ export function App() {
 
   useEffect(() => {
     let cancelled = false;
+
     getAppVersion().then((v) => {
       if (!cancelled) setAppVersion(v);
     });
-    void handleCheckUpdates(true);
-    getDefaultFolders().then((list) => {
-      if (cancelled) return;
-      setFolders(list);
-      const defaults = list.filter((f) => f.defaultSelected).map((f) => f.path);
-      setSelectedFolders(new Set(defaults));
-      if (defaults.length > 0) {
-        void runScan(defaults, true);
+
+    checkForUpdates()
+      .then((res) => {
+        if (cancelled) return;
+        setAppVersion(res.currentVersion);
+        setUpdateInfo(res);
+        setUpdateStatus(res.hasUpdate ? "available" : "up_to_date");
+      })
+      .catch(() => {
+        // silent background check
+      });
+
+    Promise.all([getDefaultFolders(), loadAppSettings()]).then(
+      ([defaultList, saved]) => {
+        if (cancelled) return;
+
+        const customFolders: FolderOption[] = saved.customFolders
+          .filter(
+            (p) =>
+              !defaultList.some((d) => d.path.toLowerCase() === p.toLowerCase())
+          )
+          .map((p, idx) => ({
+            id: `custom-saved-${idx}`,
+            label: p.split(/[\\/]/).filter(Boolean).pop() || p,
+            path: p,
+            defaultSelected: true,
+          }));
+
+        const mergedFolders = [...defaultList, ...customFolders];
+        setFolders(mergedFolders);
+
+        const initialSelected =
+          saved.selectedFolders.length > 0
+            ? saved.selectedFolders.filter((p) =>
+                mergedFolders.some((f) => f.path.toLowerCase() === p.toLowerCase())
+              )
+            : defaultList.filter((f) => f.defaultSelected).map((f) => f.path);
+
+        const mergedSettings: AppSettings = {
+          ...saved,
+          selectedFolders: initialSelected,
+        };
+        setSettings(mergedSettings);
+        setSettingsLoaded(true);
+
+        if (mergedSettings.selectedFolders.length > 0) {
+          void runScanWithSettings(mergedSettings);
+        }
       }
-    });
+    );
+
     return () => {
       cancelled = true;
     };
-  }, [runScan, handleCheckUpdates]);
+  }, [runScanWithSettings]);
 
   const stats = useMemo(
-    () => (allItems.length > 0 || scanDurationMs > 0 ? computeStats(allItems, scanDurationMs) : null),
+    () =>
+      allItems.length > 0 || scanDurationMs > 0
+        ? computeStats(allItems, scanDurationMs)
+        : null,
     [allItems, scanDurationMs]
   );
 
-  const { oldCount, oldBytes, largeCount, largeBytes } = useMemo(() => {
+  const {
+    documentsCount,
+    documentsBytes,
+    oldCount,
+    oldBytes,
+    largeCount,
+    largeBytes,
+  } = useMemo(() => {
+    let dc = 0;
+    let db = 0;
     let oc = 0;
     let ob = 0;
     let lc = 0;
     let lb = 0;
     for (const item of allItems) {
+      if (item.isDocumentLikely) {
+        dc += 1;
+        db += item.sizeBytes;
+      }
       if (item.isOld) {
         oc += 1;
         ob += item.sizeBytes;
@@ -178,17 +334,37 @@ export function App() {
         lb += item.sizeBytes;
       }
     }
-    return { oldCount: oc, oldBytes: ob, largeCount: lc, largeBytes: lb };
+    return {
+      documentsCount: dc,
+      documentsBytes: db,
+      oldCount: oc,
+      oldBytes: ob,
+      largeCount: lc,
+      largeBytes: lb,
+    };
   }, [allItems]);
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = allItems.filter((item) => {
-      if (activeCategory === "screenshots" && item.category !== "screenshots") return false;
-      if (activeCategory === "short_videos" && item.category !== "short_videos") return false;
-      if (activeCategory === "memes_web" && item.category !== "memes_web") return false;
-      if (activeCategory === "other_media" && item.category !== "other_media") return false;
-      if (activeCategory === "duplicates" && !item.isDuplicate) return false;
+      if (activeCategory === "screenshots" && item.category !== "screenshots")
+        return false;
+      if (activeCategory === "short_videos" && item.category !== "short_videos")
+        return false;
+      if (activeCategory === "memes_web" && item.category !== "memes_web")
+        return false;
+      if (activeCategory === "installers" && item.category !== "installers")
+        return false;
+      if (activeCategory === "other_media" && item.category !== "other_media")
+        return false;
+      if (
+        activeCategory === "duplicates" &&
+        !item.isDuplicate &&
+        !item.isSimilar
+      )
+        return false;
+      if (activeCategory === "documents" && !item.isDocumentLikely)
+        return false;
       if (activeCategory === "old" && !item.isOld) return false;
       if (activeCategory === "large" && !item.isLarge) return false;
 
@@ -196,7 +372,8 @@ export function App() {
         return (
           item.name.toLowerCase().includes(q) ||
           item.folderName.toLowerCase().includes(q) ||
-          item.reason.toLowerCase().includes(q)
+          item.reason.toLowerCase().includes(q) ||
+          (item.ocrHint?.toLowerCase().includes(q) ?? false)
         );
       }
       return true;
@@ -204,21 +381,26 @@ export function App() {
 
     const sorted = [...list];
     sorted.sort((a, b) => {
-      if (sortKey === "newest") return b.modifiedMs - a.modifiedMs;
-      if (sortKey === "oldest") return a.modifiedMs - b.modifiedMs;
-      if (sortKey === "largest") return b.sizeBytes - a.sizeBytes;
+      if (activeCategory === "duplicates" && a.duplicateGroup !== b.duplicateGroup) {
+        return (a.duplicateGroup ?? "").localeCompare(b.duplicateGroup ?? "");
+      }
+      if (settings.sortKey === "newest") return b.modifiedMs - a.modifiedMs;
+      if (settings.sortKey === "oldest") return a.modifiedMs - b.modifiedMs;
+      if (settings.sortKey === "largest") return b.sizeBytes - a.sizeBytes;
       return a.name.localeCompare(b.name, "ru");
     });
     return sorted;
-  }, [allItems, activeCategory, searchQuery, sortKey]);
+  }, [allItems, activeCategory, searchQuery, settings.sortKey]);
 
   const activeItem = useMemo(
-    () => filteredItems.find((i) => i.id === activeId) ?? filteredItems[0] ?? null,
+    () =>
+      filteredItems.find((i) => i.id === activeId) ?? filteredItems[0] ?? null,
     [filteredItems, activeId]
   );
 
   const activeIndex = useMemo(
-    () => (activeItem ? filteredItems.findIndex((i) => i.id === activeItem.id) : -1),
+    () =>
+      activeItem ? filteredItems.findIndex((i) => i.id === activeItem.id) : -1,
     [filteredItems, activeItem]
   );
 
@@ -231,35 +413,56 @@ export function App() {
   }, [allItems, checkedIds]);
 
   const handleToggleFolder = (path: string) => {
-    setSelectedFolders((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
+    setSettings((prev) => {
+      const exists = prev.selectedFolders.includes(path);
+      return {
+        ...prev,
+        selectedFolders: exists
+          ? prev.selectedFolders.filter((p) => p !== path)
+          : [...prev.selectedFolders, path],
+      };
     });
   };
 
   const handleAddFolder = async () => {
-    const chosen = await pickFolder();
+    const chosen = await pickFolder("Добавить папку для сканирования");
     if (!chosen) return;
     setFolders((prev) => {
-      if (prev.some((f) => f.path.toLowerCase() === chosen.toLowerCase())) return prev;
+      if (prev.some((f) => f.path.toLowerCase() === chosen.toLowerCase()))
+        return prev;
       const label = chosen.split(/[\\/]/).filter(Boolean).pop() || chosen;
       return [
         ...prev,
-        { id: `custom-${Date.now()}`, label, path: chosen, defaultSelected: true },
+        {
+          id: `custom-${Date.now()}`,
+          label,
+          path: chosen,
+          defaultSelected: true,
+        },
       ];
     });
-    setSelectedFolders((prev) => new Set(prev).add(chosen));
+    setSettings((prev) => ({
+      ...prev,
+      customFolders: prev.customFolders.some(
+        (p) => p.toLowerCase() === chosen.toLowerCase()
+      )
+        ? prev.customFolders
+        : [...prev.customFolders, chosen],
+      selectedFolders: prev.selectedFolders.some(
+        (p) => p.toLowerCase() === chosen.toLowerCase()
+      )
+        ? prev.selectedFolders
+        : [...prev.selectedFolders, chosen],
+    }));
   };
 
   const handleRemoveCustomFolder = (path: string) => {
     setFolders((prev) => prev.filter((f) => f.path !== path));
-    setSelectedFolders((prev) => {
-      const next = new Set(prev);
-      next.delete(path);
-      return next;
-    });
+    setSettings((prev) => ({
+      ...prev,
+      customFolders: prev.customFolders.filter((p) => p !== path),
+      selectedFolders: prev.selectedFolders.filter((p) => p !== path),
+    }));
   };
 
   const handleToggleCheck = (id: string) => {
@@ -274,8 +477,7 @@ export function App() {
   const removeProcessedItems = useCallback(
     (paths: string[]) => {
       const removedSet = new Set(paths);
-      const nextAll = allItems.filter((i) => !removedSet.has(i.id));
-      setAllItems(nextAll);
+      setAllItems((prev) => prev.filter((i) => !removedSet.has(i.id)));
       setCheckedIds((prev) => {
         const next = new Set(prev);
         for (const p of paths) next.delete(p);
@@ -283,11 +485,17 @@ export function App() {
       });
       if (activeItem && removedSet.has(activeItem.id)) {
         const nextCandidate =
-          filteredItems[activeIndex + 1] ?? filteredItems[activeIndex - 1] ?? null;
-        setActiveId(nextCandidate && !removedSet.has(nextCandidate.id) ? nextCandidate.id : null);
+          filteredItems[activeIndex + 1] ??
+          filteredItems[activeIndex - 1] ??
+          null;
+        setActiveId(
+          nextCandidate && !removedSet.has(nextCandidate.id)
+            ? nextCandidate.id
+            : null
+        );
       }
     },
-    [allItems, activeItem, filteredItems, activeIndex]
+    [activeItem, filteredItems, activeIndex]
   );
 
   const trashPaths = useCallback(
@@ -333,15 +541,74 @@ export function App() {
     [removeProcessedItems, showToast]
   );
 
+  const handleWhitelistItem = useCallback(
+    (item: MediaItem) => {
+      setSettings((prev) => {
+        if (
+          prev.whitelistedPaths.some(
+            (p) => p.toLowerCase() === item.path.toLowerCase()
+          )
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          whitelistedPaths: [...prev.whitelistedPaths, item.path],
+        };
+      });
+      removeProcessedItems([item.id]);
+      showToast(`Добавлено в белый список: ${item.name}`);
+    },
+    [removeProcessedItems, showToast]
+  );
+
+  const handleSelectRedundantDuplicates = useCallback(() => {
+    const groups = new Map<string, MediaItem[]>();
+    for (const item of filteredItems) {
+      if (!item.duplicateGroup) continue;
+      const list = groups.get(item.duplicateGroup) ?? [];
+      list.push(item);
+      groups.set(item.duplicateGroup, list);
+    }
+
+    const toCheck = new Set<string>();
+    let redundantBytes = 0;
+
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+      // Keep the highest quality / largest / oldest original
+      const sorted = [...group].sort((a, b) => {
+        const areaA = (a.width ?? 0) * (a.height ?? 0);
+        const areaB = (b.width ?? 0) * (b.height ?? 0);
+        if (areaB !== areaA) return areaB - areaA;
+        if (b.sizeBytes !== a.sizeBytes) return b.sizeBytes - a.sizeBytes;
+        return a.modifiedMs - b.modifiedMs;
+      });
+      for (let i = 1; i < sorted.length; i += 1) {
+        toCheck.add(sorted[i].id);
+        redundantBytes += sorted[i].sizeBytes;
+      }
+    }
+
+    setCheckedIds(toCheck);
+    if (toCheck.size > 0) {
+      showToast(
+        `Выбрано ${toCheck.size} лишних копий (${formatBytes(redundantBytes)}), оригиналы сохранены`
+      );
+    } else {
+      showToast("Лишних копий в текущем списке не найдено");
+    }
+  }, [filteredItems, showToast]);
+
   const handleKeepAndNext = useCallback(() => {
     if (filteredItems.length === 0) return;
-    const nextIdx = activeIndex + 1 < filteredItems.length ? activeIndex + 1 : 0;
+    const nextIdx =
+      activeIndex + 1 < filteredItems.length ? activeIndex + 1 : 0;
     setActiveId(filteredItems[nextIdx].id);
   }, [filteredItems, activeIndex]);
 
-  // Global keyboard shortcuts when modals are closed
   useEffect(() => {
-    if (focusOpen || aboutOpen) return;
+    if (focusOpen || aboutOpen || settingsOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
@@ -349,7 +616,10 @@ export function App() {
       if (e.key === "ArrowDown" || e.key === "ArrowRight") {
         if (filteredItems.length === 0) return;
         e.preventDefault();
-        const nextIdx = Math.min(filteredItems.length - 1, Math.max(0, activeIndex + 1));
+        const nextIdx = Math.min(
+          filteredItems.length - 1,
+          Math.max(0, activeIndex + 1)
+        );
         setActiveId(filteredItems[nextIdx].id);
       } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
         if (filteredItems.length === 0) return;
@@ -376,33 +646,39 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     focusOpen,
+    aboutOpen,
+    settingsOpen,
     filteredItems,
     activeIndex,
     activeItem,
     checkedIds,
     handleKeepAndNext,
     trashPaths,
-    aboutOpen,
   ]);
 
   return (
     <div className="app-shell">
       <Sidebar
         folders={folders}
-        selectedFolders={selectedFolders}
+        selectedFolders={selectedFoldersSet}
         onToggleFolder={handleToggleFolder}
         onAddFolder={handleAddFolder}
         onRemoveCustomFolder={handleRemoveCustomFolder}
-        includeSubfolders={includeSubfolders}
-        onToggleSubfolders={setIncludeSubfolders}
-        onScan={() => void runScan(Array.from(selectedFolders), includeSubfolders)}
+        includeSubfolders={settings.includeSubfolders}
+        onToggleSubfolders={(val) =>
+          setSettings((prev) => ({ ...prev, includeSubfolders: val }))
+        }
+        onScan={() => void runScanWithSettings(settings)}
         isScanning={isScanning}
+        isOcrRunning={isOcrRunning}
         activeCategory={activeCategory}
         onSelectCategory={(cat) => {
           setActiveCategory(cat);
           setActiveId(null);
         }}
         stats={stats}
+        documentsCount={documentsCount}
+        documentsBytes={documentsBytes}
         oldCount={oldCount}
         oldBytes={oldBytes}
         largeCount={largeCount}
@@ -412,6 +688,10 @@ export function App() {
         freedSessionBytes={freedSessionBytes}
         appVersion={appVersion}
         hasUpdate={updateStatus === "available"}
+        rulesCount={
+          settings.excludedFolders.length + settings.whitelistedPaths.length
+        }
+        onOpenSettings={() => setSettingsOpen(true)}
         onOpenAbout={() => {
           setAboutOpen(true);
           if (updateStatus === "idle") {
@@ -427,8 +707,10 @@ export function App() {
         checkedIds={checkedIds}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
-        sortKey={sortKey}
-        onSortChange={setSortKey}
+        sortKey={settings.sortKey}
+        onSortChange={(sortKey: SortKey) =>
+          setSettings((prev) => ({ ...prev, sortKey }))
+        }
         viewMode={viewMode}
         onViewModeChange={setViewMode}
         onSelectItem={(item) => setActiveId(item.id)}
@@ -436,11 +718,14 @@ export function App() {
         onSelectAllVisible={() =>
           setCheckedIds((prev) => {
             const next = new Set(prev);
-            for (const item of filteredItems) next.add(item.id);
+            for (const item of filteredItems) {
+              if (!item.isDocumentLikely) next.add(item.id);
+            }
             return next;
           })
         }
         onClearChecks={() => setCheckedIds(new Set())}
+        onSelectRedundantDuplicates={handleSelectRedundantDuplicates}
         onTrashChecked={() => void trashPaths(Array.from(checkedIds))}
         onOpenFocusMode={() => {
           if (filteredItems.length > 0) setFocusOpen(true);
@@ -467,6 +752,7 @@ export function App() {
               : [];
           void movePaths(targets);
         }}
+        onWhitelist={handleWhitelistItem}
         onReveal={(p) => void openInExplorer(p)}
       />
 
@@ -478,6 +764,47 @@ export function App() {
           onTrashCurrent={(item) => void trashPaths([item.id])}
           onKeepCurrent={handleKeepAndNext}
           onMoveCurrent={(item) => void movePaths([item.id])}
+          onWhitelistCurrent={handleWhitelistItem}
+        />
+      )}
+
+      {settingsOpen && (
+        <SettingsModal
+          settings={settings}
+          onAddExcludedFolder={async () => {
+            const chosen = await pickFolder("Исключить папку из сканирования");
+            if (!chosen) return;
+            setSettings((prev) => ({
+              ...prev,
+              excludedFolders: prev.excludedFolders.some(
+                (p) => p.toLowerCase() === chosen.toLowerCase()
+              )
+                ? prev.excludedFolders
+                : [...prev.excludedFolders, chosen],
+            }));
+          }}
+          onRemoveExcludedFolder={(p) =>
+            setSettings((prev) => ({
+              ...prev,
+              excludedFolders: prev.excludedFolders.filter((x) => x !== p),
+            }))
+          }
+          onRemoveWhitelistPath={(p) =>
+            setSettings((prev) => ({
+              ...prev,
+              whitelistedPaths: prev.whitelistedPaths.filter((x) => x !== p),
+            }))
+          }
+          onClearWhitelist={() =>
+            setSettings((prev) => ({ ...prev, whitelistedPaths: [] }))
+          }
+          onToggleIncludePackages={(val) =>
+            setSettings((prev) => ({ ...prev, includePackages: val }))
+          }
+          onToggleEnableOcr={(val) =>
+            setSettings((prev) => ({ ...prev, enableOcr: val }))
+          }
+          onClose={() => setSettingsOpen(false)}
         />
       )}
 

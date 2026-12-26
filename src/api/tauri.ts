@@ -3,9 +3,11 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
+  AppSettings,
   FolderOption,
   MediaItem,
   MoveResult,
+  OcrMatch,
   ScanResult,
   TrashResult,
   UpdateCheckResult,
@@ -15,6 +17,7 @@ export const REPO_URL = "https://github.com/pirotehnikng-cloud/ClutterCut";
 export const RELEASES_URL = `${REPO_URL}/releases`;
 const LATEST_RELEASE_API =
   "https://api.github.com/repos/pirotehnikng-cloud/ClutterCut/releases/latest";
+const SETTINGS_STORAGE_KEY = "cluttercut_demo_settings_v1";
 
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -24,6 +27,17 @@ export function toMediaUrl(filePath: string): string {
   if (!isTauriEnv()) return filePath;
   return convertFileSrc(filePath);
 }
+
+const DEFAULT_SETTINGS: AppSettings = {
+  selectedFolders: [],
+  customFolders: [],
+  excludedFolders: [],
+  whitelistedPaths: [],
+  includeSubfolders: true,
+  includePackages: true,
+  enableOcr: true,
+  sortKey: "newest",
+};
 
 const DEMO_FOLDERS: FolderOption[] = [
   {
@@ -71,9 +85,12 @@ const DEMO_ITEMS: MediaItem[] = [
     height: 1080,
     durationSecs: null,
     isDuplicate: false,
+    isSimilar: false,
     duplicateGroup: null,
     isOld: false,
     isLarge: false,
+    isDocumentLikely: true,
+    ocrHint: "Похоже на документ (найдено: «счёт»)",
   },
   {
     id: "demo-2",
@@ -90,7 +107,8 @@ const DEMO_ITEMS: MediaItem[] = [
     height: 800,
     durationSecs: null,
     isDuplicate: true,
-    duplicateGroup: "a1b2c3d4",
+    isSimilar: false,
+    duplicateGroup: "exact:a1b2c3d4",
     isOld: false,
     isLarge: false,
   },
@@ -109,9 +127,30 @@ const DEMO_ITEMS: MediaItem[] = [
     height: 800,
     durationSecs: null,
     isDuplicate: true,
-    duplicateGroup: "a1b2c3d4",
+    isSimilar: false,
+    duplicateGroup: "exact:a1b2c3d4",
     isOld: false,
     isLarge: false,
+  },
+  {
+    id: "demo-4",
+    name: "DiscordSetup.exe",
+    path: "C:\\Users\\Demo\\Downloads\\DiscordSetup.exe",
+    folderName: "Downloads",
+    ext: "exe",
+    mediaKind: "package",
+    category: "installers",
+    reason: "Установщик программы (.exe)",
+    sizeBytes: 94_500_000,
+    modifiedMs: Date.now() - 110 * 86400_000,
+    width: null,
+    height: null,
+    durationSecs: null,
+    isDuplicate: false,
+    isSimilar: false,
+    duplicateGroup: null,
+    isOld: true,
+    isLarge: true,
   },
 ];
 
@@ -120,46 +159,74 @@ export async function getDefaultFolders(): Promise<FolderOption[]> {
   return invoke<FolderOption[]>("get_default_folders");
 }
 
-export async function pickFolder(): Promise<string | null> {
+export async function loadAppSettings(): Promise<AppSettings> {
+  if (!isTauriEnv()) {
+    try {
+      const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+      if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_SETTINGS;
+  }
+  return invoke<AppSettings>("load_app_settings");
+}
+
+export async function saveAppSettings(appSettings: AppSettings): Promise<void> {
+  if (!isTauriEnv()) {
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(appSettings));
+    } catch {
+      // ignore storage errors
+    }
+    return;
+  }
+  return invoke<void>("save_app_settings", { appSettings });
+}
+
+export async function pickFolder(title = "Выберите папку"): Promise<string | null> {
   if (!isTauriEnv()) return null;
   const result = await open({
     directory: true,
     multiple: false,
-    title: "Выберите папку для сканирования",
+    title,
   });
   return typeof result === "string" ? result : null;
 }
 
 export async function pickTargetFolder(): Promise<string | null> {
-  if (!isTauriEnv()) return null;
-  const result = await open({
-    directory: true,
-    multiple: false,
-    title: "Куда перенести выбранные файлы",
-  });
-  return typeof result === "string" ? result : null;
+  return pickFolder("Куда перенести выбранные файлы");
 }
 
 export async function scanMediaFolders(
   paths: string[],
-  includeSubfolders: boolean
+  includeSubfolders: boolean,
+  includePackages: boolean,
+  excludedFolders: string[],
+  whitelistedPaths: string[]
 ): Promise<ScanResult> {
   if (!isTauriEnv()) {
+    const wl = new Set(whitelistedPaths.map((s) => s.toLowerCase()));
+    const filtered = DEMO_ITEMS.filter(
+      (i) => (includePackages || i.mediaKind !== "package") && !wl.has(i.id.toLowerCase())
+    );
     return {
-      items: DEMO_ITEMS,
+      items: filtered,
       scannedFolders: paths,
       stats: {
-        totalFiles: DEMO_ITEMS.length,
-        totalBytes: DEMO_ITEMS.reduce((a, b) => a + b.sizeBytes, 0),
-        screenshotsCount: 1,
+        totalFiles: filtered.length,
+        totalBytes: filtered.reduce((a, b) => a + b.sizeBytes, 0),
+        screenshotsCount: filtered.filter((i) => i.category === "screenshots").length,
         screenshotsBytes: 1_840_000,
         shortVideosCount: 0,
         shortVideosBytes: 0,
-        memesWebCount: 2,
+        memesWebCount: filtered.filter((i) => i.category === "memes_web").length,
         memesWebBytes: 490_000,
+        installersCount: filtered.filter((i) => i.category === "installers").length,
+        installersBytes: 94_500_000,
         otherMediaCount: 0,
         otherMediaBytes: 0,
-        duplicatesCount: 2,
+        duplicatesCount: filtered.filter((i) => i.isDuplicate || i.isSimilar).length,
         duplicatesBytes: 490_000,
         scanDurationMs: 12,
       },
@@ -168,7 +235,15 @@ export async function scanMediaFolders(
   return invoke<ScanResult>("scan_media_folders", {
     paths,
     includeSubfolders,
+    includePackages,
+    excludedFolders,
+    whitelistedPaths,
   });
+}
+
+export async function detectDocumentsOcr(paths: string[]): Promise<OcrMatch[]> {
+  if (!isTauriEnv() || paths.length === 0) return [];
+  return invoke<OcrMatch[]>("detect_documents_ocr", { paths });
 }
 
 export async function sendToTrash(paths: string[]): Promise<TrashResult> {
@@ -199,11 +274,11 @@ export async function organizeFiles(
 }
 
 export async function getAppVersion(): Promise<string> {
-  if (!isTauriEnv()) return "0.1.0";
+  if (!isTauriEnv()) return "0.2.0";
   try {
     return await getVersion();
   } catch {
-    return "0.1.0";
+    return "0.2.0";
   }
 }
 
@@ -220,8 +295,12 @@ function normalizeVersion(raw: string): string {
 }
 
 function compareSemver(a: string, b: string): number {
-  const pa = normalizeVersion(a).split(".").map((n) => parseInt(n, 10) || 0);
-  const pb = normalizeVersion(b).split(".").map((n) => parseInt(n, 10) || 0);
+  const pa = normalizeVersion(a)
+    .split(".")
+    .map((n) => parseInt(n, 10) || 0);
+  const pb = normalizeVersion(b)
+    .split(".")
+    .map((n) => parseInt(n, 10) || 0);
   const len = Math.max(pa.length, pb.length, 3);
   for (let i = 0; i < len; i += 1) {
     const va = pa[i] ?? 0;

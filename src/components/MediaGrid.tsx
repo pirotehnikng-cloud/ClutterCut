@@ -1,10 +1,12 @@
 import {
   Check,
   CheckSquare,
-  Film,
+  CopyCheck,
   LayoutGrid,
   List,
+  Package,
   Search,
+  ShieldAlert,
   Sparkles,
   Square,
   Trash2,
@@ -12,6 +14,7 @@ import {
 import { toMediaUrl } from "../api/tauri";
 import type { CategoryKey, MediaItem, SortKey, ViewMode } from "../types";
 import { CATEGORY_META, formatBytes, formatDuration } from "../utils/format";
+import { VideoThumbnail } from "./VideoThumbnail";
 
 interface MediaGridProps {
   items: MediaItem[];
@@ -28,6 +31,7 @@ interface MediaGridProps {
   onToggleCheck: (id: string) => void;
   onSelectAllVisible: () => void;
   onClearChecks: () => void;
+  onSelectRedundantDuplicates: () => void;
   onTrashChecked: () => void;
   onOpenFocusMode: () => void;
 }
@@ -47,12 +51,14 @@ export function MediaGrid({
   onToggleCheck,
   onSelectAllVisible,
   onClearChecks,
+  onSelectRedundantDuplicates,
   onTrashChecked,
   onOpenFocusMode,
 }: MediaGridProps) {
   const catMeta = CATEGORY_META[activeCategory];
   const visibleBytes = items.reduce((acc, i) => acc + i.sizeBytes, 0);
   const checkedVisibleCount = items.filter((i) => checkedIds.has(i.id)).length;
+  const hasDuplicatesInView = items.some((i) => i.isDuplicate || i.isSimilar);
 
   return (
     <section className="panel center-pane">
@@ -62,7 +68,7 @@ export function MediaGrid({
             <Search size={14} />
             <input
               className="search-input"
-              placeholder="Поиск по имени или папке..."
+              placeholder="Поиск по имени, папке или OCR..."
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
             />
@@ -96,7 +102,9 @@ export function MediaGrid({
             onClick={() =>
               onViewModeChange(viewMode === "grid" ? "list" : "grid")
             }
-            title={viewMode === "grid" ? "Переключить в список" : "Переключить в сетку"}
+            title={
+              viewMode === "grid" ? "Переключить в список" : "Переключить в сетку"
+            }
           >
             {viewMode === "grid" ? <List size={15} /> : <LayoutGrid size={15} />}
           </button>
@@ -106,10 +114,24 @@ export function MediaGrid({
       <div className="subbar">
         <div>
           <strong style={{ color: "#f1f5f9" }}>{catMeta.label}</strong>{" "}
-          <span>· {items.length} файл. ({formatBytes(visibleBytes)})</span>
+          <span>
+            · {items.length} файл. ({formatBytes(visibleBytes)})
+          </span>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          {hasDuplicatesInView && (
+            <button
+              className="btn btn-cyan"
+              style={{ padding: "4px 9px", fontSize: 11.5 }}
+              onClick={onSelectRedundantDuplicates}
+              title="Автоматически отметить лишние копии, оставив по одному лучшему файлу"
+            >
+              <CopyCheck size={13} />
+              Оставить 1, выбрать копии
+            </button>
+          )}
+
           <button
             className="btn"
             style={{ padding: "4px 9px", fontSize: 11.5 }}
@@ -150,7 +172,8 @@ export function MediaGrid({
             В этой категории чисто
           </div>
           <div style={{ maxWidth: 340, lineHeight: 1.5 }}>
-            Нажмите «Сканировать папки» слева или выберите другую категорию, чтобы увидеть файлы и просмотреть их справа.
+            Нажмите «Сканировать папки» слева или выберите другую категорию, чтобы
+            увидеть файлы и просмотреть их справа.
           </div>
         </div>
       ) : viewMode === "grid" ? (
@@ -180,7 +203,21 @@ export function MediaGrid({
                       {isChecked && <Check size={13} strokeWidth={3} />}
                     </button>
 
-                    {item.isDuplicate && <span className="badge-dup">Копия</span>}
+                    {item.isDuplicate ? (
+                      <span className="badge-dup">Копия</span>
+                    ) : item.isSimilar ? (
+                      <span className="badge-sim">Похоже</span>
+                    ) : null}
+
+                    {item.isDocumentLikely && (
+                      <span
+                        className="badge-doc"
+                        title={item.ocrHint ?? "Похоже на документ"}
+                      >
+                        <ShieldAlert size={11} />
+                        Док?
+                      </span>
+                    )}
 
                     {item.mediaKind === "image" ? (
                       <img
@@ -189,11 +226,13 @@ export function MediaGrid({
                         loading="lazy"
                         className="thumb-img"
                       />
+                    ) : item.mediaKind === "video" ? (
+                      <VideoThumbnail path={item.path} ext={item.ext} />
                     ) : (
-                      <div className="video-thumb-placeholder">
-                        <Film size={28} />
-                        <span style={{ fontSize: 11, color: "#cbd5e1" }}>
-                          {item.ext.toUpperCase()}
+                      <div className="package-thumb-placeholder">
+                        <Package size={28} />
+                        <span style={{ fontSize: 11, color: "#f9a8d4" }}>
+                          .{item.ext.toUpperCase()}
                         </span>
                       </div>
                     )}
@@ -252,19 +291,39 @@ export function MediaGrid({
                         alt={item.name}
                         loading="lazy"
                       />
+                    ) : item.mediaKind === "video" ? (
+                      <VideoThumbnail path={item.path} ext={item.ext} compact />
                     ) : (
-                      <Film size={18} color="#a78bfa" />
+                      <Package size={18} color="#f472b6" />
                     )}
                   </div>
 
                   <div style={{ minWidth: 0 }}>
-                    <div className="card-title">{item.name}</div>
+                    <div className="card-title">
+                      {item.name}
+                      {item.isDocumentLikely && (
+                        <span style={{ color: "#2dd4bf", marginLeft: 6, fontSize: 11 }}>
+                          · Документ?
+                        </span>
+                      )}
+                    </div>
                     <div style={{ fontSize: 11, color: "#64748b" }}>
                       {item.reason} · {item.folderName}
+                      {item.isDuplicate
+                        ? " · Точная копия"
+                        : item.isSimilar
+                        ? " · Визуально похоже"
+                        : ""}
                     </div>
                   </div>
 
-                  <div style={{ fontSize: 11.5, color: "#94a3b8", textAlign: "right" }}>
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      color: "#94a3b8",
+                      textAlign: "right",
+                    }}
+                  >
                     {item.width && item.height
                       ? `${item.width}×${item.height}`
                       : item.durationSecs !== null
@@ -272,7 +331,13 @@ export function MediaGrid({
                       : item.ext.toUpperCase()}
                   </div>
 
-                  <div style={{ fontSize: 12, fontWeight: 600, textAlign: "right" }}>
+                  <div
+                    style={{
+                      fontSize: 12,
+                      fontWeight: 600,
+                      textAlign: "right",
+                    }}
+                  >
                     {formatBytes(item.sizeBytes)}
                   </div>
                 </div>

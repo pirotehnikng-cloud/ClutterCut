@@ -41,8 +41,8 @@ export const CATEGORY_META: Record<
   { label: string; hint: string; accentClass: string }
 > = {
   all: {
-    label: "Все медиафайлы",
-    hint: "Все найденные фото, скрины и видео",
+    label: "Все файлы",
+    hint: "Все найденные медиа, архивы и установщики",
     accentClass: "text-slate-200",
   },
   screenshots: {
@@ -60,10 +60,20 @@ export const CATEGORY_META: Record<
     hint: "WebP, реакции, картинки из мессенджеров",
     accentClass: "text-amber-400",
   },
+  installers: {
+    label: "Установщики и архивы",
+    hint: "Скачанные .exe, .msi, .zip, .rar, .7z, .iso",
+    accentClass: "text-pink-400",
+  },
   duplicates: {
-    label: "Дубликаты",
-    hint: "Идентичные копии (совпадение SHA-256)",
+    label: "Дубликаты и похожие",
+    hint: "Точные копии (SHA-256) и визуально похожие (dHash)",
     accentClass: "text-rose-400",
+  },
+  documents: {
+    label: "Похоже на документы",
+    hint: "Чеки, договоры и сканы с текстом (Windows OCR)",
+    accentClass: "text-teal-400",
   },
   old: {
     label: "Забытые (> 90 дн.)",

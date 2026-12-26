@@ -1,9 +1,13 @@
+mod ocr;
 mod scanner;
+mod settings;
 
+use ocr::OcrMatch;
 use scanner::{
     move_files_to_folder, reveal_in_explorer, scan_folders, trash_files, FolderOption,
     MoveResult, ScanResult, TrashResult,
 };
+use settings::AppSettings;
 
 #[tauri::command]
 fn get_default_folders() -> Vec<FolderOption> {
@@ -11,13 +15,41 @@ fn get_default_folders() -> Vec<FolderOption> {
 }
 
 #[tauri::command]
+fn load_app_settings() -> AppSettings {
+    settings::load_settings()
+}
+
+#[tauri::command]
+fn save_app_settings(app_settings: AppSettings) -> Result<(), String> {
+    settings::save_settings(&app_settings)
+}
+
+#[tauri::command]
 async fn scan_media_folders(
     paths: Vec<String>,
     include_subfolders: bool,
+    include_packages: bool,
+    excluded_folders: Vec<String>,
+    whitelisted_paths: Vec<String>,
 ) -> Result<ScanResult, String> {
-    tauri::async_runtime::spawn_blocking(move || scan_folders(paths, include_subfolders))
+    tauri::async_runtime::spawn_blocking(move || {
+        scan_folders(
+            paths,
+            include_subfolders,
+            include_packages,
+            excluded_folders,
+            whitelisted_paths,
+        )
+    })
+    .await
+    .map_err(|e| format!("Scan task failed: {e}"))
+}
+
+#[tauri::command]
+async fn detect_documents_ocr(paths: Vec<String>) -> Result<Vec<OcrMatch>, String> {
+    tauri::async_runtime::spawn_blocking(move || ocr::detect_documents(paths))
         .await
-        .map_err(|e| format!("Scan task failed: {e}"))
+        .map_err(|e| format!("OCR task failed: {e}"))
 }
 
 #[tauri::command]
@@ -50,7 +82,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             get_default_folders,
+            load_app_settings,
+            save_app_settings,
             scan_media_folders,
+            detect_documents_ocr,
             send_to_trash,
             open_in_explorer,
             organize_files
