@@ -29,7 +29,7 @@ A fast, visual dual-pane desktop utility for decluttering your PC's media folder
 
 ## Downloads & Releases
 
-Windows installers (`.exe` NSIS and `.msi`) are built automatically via GitHub Actions and published under [Releases](https://github.com/pirotehnikng-cloud/ClutterCut/releases).
+Windows installers (`.exe` NSIS, `.msi`) and standalone **portable** builds (`-portable.exe` / `-portable.zip`) are built automatically via GitHub Actions and published under [Releases](https://github.com/pirotehnikng-cloud/ClutterCut/releases).
 
 ## Local Development
 

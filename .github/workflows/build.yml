@@ -46,16 +46,34 @@ jobs:
         shell: pwsh
         run: |
           $pkg = Get-Content package.json -Raw | ConvertFrom-Json
-          $tag = if ("${{ github.ref }}".StartsWith("refs/tags/")) { "${{ github.ref_name }}" } else { "v$($pkg.version)" }
+          $ver = $pkg.version
+          $tag = if ("${{ github.ref }}".StartsWith("refs/tags/")) { "${{ github.ref_name }}" } else { "v$ver" }
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
           echo "tag=$tag" >> $env:GITHUB_OUTPUT
 
-      - name: Upload Windows installers as workflow artifact
+      - name: Package portable Windows build
+        shell: pwsh
+        run: |
+          $portableDir = "src-tauri/target/release/bundle/portable"
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+          $exeSrc = "src-tauri/target/release/cluttercut.exe"
+          $ver = "${{ steps.pkg.outputs.version }}"
+          $portableExe = "$portableDir/ClutterCut_${ver}_x64-portable.exe"
+          $portableZip = "$portableDir/ClutterCut_${ver}_x64-portable.zip"
+          $stagingExe = "$portableDir/ClutterCut.exe"
+          Copy-Item $exeSrc $portableExe -Force
+          Copy-Item $exeSrc $stagingExe -Force
+          Compress-Archive -Path $stagingExe -DestinationPath $portableZip -Force
+          Remove-Item $stagingExe -Force
+
+      - name: Upload Windows builds as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ClutterCut-Windows-Installer
+          name: ClutterCut-Windows-Builds
           path: |
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/portable/*
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -67,6 +85,7 @@ jobs:
           files: |
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/portable/*
           draft: false
           prerelease: false
           generate_release_notes: true
