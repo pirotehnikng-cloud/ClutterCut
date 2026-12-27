@@ -9,7 +9,7 @@ A fast, visual dual-pane desktop utility for decluttering and organizing your PC
 - **Virtualized Grid (`S / M / L`) & Windows Shell Thumbnails:** Smooth 60fps scrolling via `@tanstack/react-virtual` and a managed disk thumbnail cache (including Windows Shell previews for `.mkv` / `.avi` / `.mp4` videos and fallback player prompt).
 - **Resizable Split Pane, Zoom, Rotate, Crop & EXIF Strip:** Drag the preview divider, zoom (`1x–6x`), rotate 90°, visually crop images, strip EXIF/GPS metadata, or compress to `≤1920px`.
 - **Broken & Temp Files + Empty Folders Cleanup:** Detects 0-byte files, incomplete downloads (`.crdownload`, `.part`, `.tmp`), and empty subfolders.
-- **Quick Target Buckets (`1`–`6` & Drag-and-Drop) + Batch Rename (`F2`) + Undo (`Ctrl+Z`):** Pin up to 6 folders, batch-rename with `{orig}`, `{date}`, `{n}`, auto-organize by month or category, and review all session actions in the Session Log.
+- **Quick Target Buckets (`1`–`9`, `0` & Drag-and-Drop) + Batch Rename (`F2`) + Undo (`Ctrl+Z`):** Pin up to 10 folders (multi-folder selection supported), batch-rename with `{orig}`, `{date}`, `{n}`, auto-organize by month or category, and review all session actions in the Session Log.
 - **Range Selection (`Shift+Click` / `Ctrl+A`), Extension Chips & Version Cleanup:** Select ranges like Windows Explorer, filter by `.exe`/`.zip`/`.iso`/`.png` chips, inspect creation dates & full paths on hover, keep only the latest version of installers/archives in 1 click, and protect the currently running ClutterCut executable.
 - **Docs, Torrents & ZIP Inspector:** Dedicated category for `.pdf` (live inline preview), `.txt`/`.json`/`.csv`/`.log`/`.md` text viewer, `.torrent` & Office docs, plus non-destructive `.zip` entry inspection right inside the preview pane.
 - **Heavy Subfolders Breakdown & Visual Grouping:** See top disk-hogging subfolders (`Heavy folders`), filter or trash entire cluttered folders in 1 click, and browse duplicates/installer version series under clear visual group headers.
@@ -21,7 +21,7 @@ A fast, visual dual-pane desktop utility for decluttering and organizing your PC
 | Key | Action |
 | :--- | :--- |
 | `↑` / `↓` / `←` / `→` | Navigate items |
-| `1` – `6` | Move selected (or current) file to Quick Folder 1–6 |
+| `1` – `9`, `0` | Move selected (or current) file to Quick Folder 1–10 |
 | `F2` | Rename current file inline |
 | `Ctrl+Z` | Undo last move / auto-organize / rename |
 | `Ctrl+C` | Copy current image to Windows clipboard |

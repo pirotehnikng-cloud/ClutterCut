@@ -354,6 +354,14 @@ export async function pickFolder(title = "Select folder"): Promise<string | null
   return typeof result === "string" ? result : null;
 }
 
+export async function pickMultipleFolders(title = "Select folders"): Promise<string[]> {
+  if (!isTauriEnv()) return [];
+  const result = await open({ directory: true, multiple: true, title });
+  if (Array.isArray(result)) return result;
+  if (typeof result === "string") return [result];
+  return [];
+}
+
 export async function pickTargetFolder(title = "Select destination"): Promise<string | null> {
   return pickFolder(title);
 }
@@ -609,11 +617,11 @@ export async function autoOrganize(
 }
 
 export async function getAppVersion(): Promise<string> {
-  if (!isTauriEnv()) return "0.7.0";
+  if (!isTauriEnv()) return "0.7.1";
   try {
     return await getVersion();
   } catch {
-    return "0.7.0";
+    return "0.7.1";
   }
 }
 

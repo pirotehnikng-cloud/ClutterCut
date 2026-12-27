@@ -58,7 +58,7 @@ import type {
   UpdateCheckResult,
   ViewMode,
 } from "./types";
-import { formatBytes } from "./utils/format";
+import { formatBytes, quickFolderIndexFromKey } from "./utils/format";
 
 function computeStats(items: MediaItem[], durationMs: number): ScanStats {
   const stats: ScanStats = {
@@ -177,7 +177,7 @@ export function App() {
   const [logOpen, setLogOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
 
-  const [appVersion, setAppVersion] = useState("0.7.0");
+  const [appVersion, setAppVersion] = useState("0.7.1");
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -1463,8 +1463,8 @@ export function App() {
       } else if (e.key === "F2" && activeItem) {
         e.preventDefault();
         setRenamingId(activeItem.id);
-      } else if (e.key >= "1" && e.key <= "6") {
-        const idx = Number(e.key) - 1;
+      } else if (quickFolderIndexFromKey(e.key) !== null) {
+        const idx = quickFolderIndexFromKey(e.key)!;
         const qf = settings.quickFolders[idx];
         if (qf) {
           e.preventDefault();

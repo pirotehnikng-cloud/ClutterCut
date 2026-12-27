@@ -18,7 +18,7 @@ import {
 import { isTauriEnv, previewTextFile, toMediaUrl } from "../api/tauri";
 import { UI_TEXT, type Lang } from "../i18n";
 import type { MediaItem, QuickFolder } from "../types";
-import { formatBytes, formatDuration } from "../utils/format";
+import { formatBytes, formatDuration, quickFolderIndexFromKey, quickFolderKeyLabel } from "../utils/format";
 
 const TEXT_EXTS = new Set(["txt", "log", "json", "csv", "md"]);
 
@@ -117,8 +117,8 @@ export function FocusTriageModal({
       ) {
         e.preventDefault();
         onCopyImage(item);
-      } else if (e.key >= "1" && e.key <= "6") {
-        const idx = Number(e.key) - 1;
+      } else if (quickFolderIndexFromKey(e.key) !== null) {
+        const idx = quickFolderIndexFromKey(e.key)!;
         const qf = quickFolders[idx];
         if (qf) {
           e.preventDefault();
@@ -325,7 +325,7 @@ export function FocusTriageModal({
                 onClick={() => onMoveToQuickFolder(item, qf)}
                 title={qf.path}
               >
-                <span className={`qf-num qf-c-${qf.color}`}>{idx + 1}</span>
+                <span className={`qf-num qf-c-${qf.color}`}>{quickFolderKeyLabel(idx)}</span>
                 <span className="qf-label">{qf.label}</span>
               </button>
             ))}

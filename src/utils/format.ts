@@ -1,6 +1,16 @@
 import type { Lang } from "../i18n";
 import type { CategoryKey } from "../types";
 
+export function quickFolderKeyLabel(index: number): string {
+  return index === 9 ? "0" : String(index + 1);
+}
+
+export function quickFolderIndexFromKey(key: string): number | null {
+  if (key >= "1" && key <= "9") return Number(key) - 1;
+  if (key === "0") return 9;
+  return null;
+}
+
 export function formatBytes(bytes: number, lang: Lang = "ru"): string {
   if (!Number.isFinite(bytes) || bytes <= 0) {
     return lang === "en" ? "0 B" : "0 Б";

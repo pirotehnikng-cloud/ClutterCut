@@ -45,7 +45,7 @@ import {
 } from "../api/tauri";
 import { UI_TEXT, type Lang } from "../i18n";
 import type { MediaItem, QuickFolder, ZipPreviewResult } from "../types";
-import { formatBytes, formatDate, formatDuration } from "../utils/format";
+import { formatBytes, formatDate, formatDuration, quickFolderKeyLabel } from "../utils/format";
 
 const TEXT_PREVIEW_EXTS = new Set(["txt", "log", "json", "csv", "md"]);
 
@@ -867,7 +867,7 @@ export function PreviewPane({
                 onDragLeave={() => setDragOverSlotId(null)}
                 onDrop={(e) => handleDropOnFolder(e, qf)}
               >
-                <span className={`qf-num qf-c-${qf.color}`}>{idx + 1}</span>
+                <span className={`qf-num qf-c-${qf.color}`}>{quickFolderKeyLabel(idx)}</span>
                 <span className="qf-label">{qf.label}</span>
               </button>
             ))}
